@@ -24,17 +24,45 @@ function toIPv4(ip: string): string | null {
   return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
 }
 
+/** 用 WHATWG URL 规范化 IPv6（全写 → 压缩形式），失败时原样返回 */
+function canonicalizeIPv6(ip: string): string {
+  try {
+    return new URL(`http://[${ip}]/`).hostname.replace(/^\[+|\]+$/g, '').toLowerCase();
+  } catch {
+    return ip.toLowerCase();
+  }
+}
+
 /** 判断 IP 是否为私有/回环/链路本地/保留地址（SSRF 防护） */
 export function isPrivateIP(ip: string): boolean {
   let v = stripBrackets(ip.trim());
-  v = toIPv4(v) ?? v;
-  if (/^(127\.|0\.0\.0\.0$|::1$|::$|fe80:|fc|fd)/i.test(v)) return true;
-  if (v.startsWith('10.')) return true;
-  if (v.startsWith('192.168.')) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(v)) return true;
-  if (v.startsWith('169.254.')) return true; // 链路本地（含云元数据 169.254.169.254）
-  if (v.startsWith('100.64.')) return true; // CGNAT
-  if (v.startsWith('192.0.0.')) return true; // 协议分配块
+  if (v.includes(':')) {
+    // 先规范化为压缩形式，否则 0:0:0:0:0:0:0:1 这类全写绕过 ::1 规则
+    v = toIPv4(canonicalizeIPv6(v)) ?? canonicalizeIPv6(v);
+  }
+  if (v.includes(':')) {
+    return (
+      v === '::' ||
+      v === '::1' ||
+      /^f[cd]/.test(v) || // fc00::/7
+      /^fe[89ab]/.test(v) || // fe80::/10
+      /^ff/.test(v) || // 组播
+      /^64:ff9b:/.test(v) // NAT64 内嵌 IPv4（移动端 IPv6-only 网络可达内网）
+    );
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  if ([a, b, Number(m[3]), Number(m[4])].some((n) => n > 255)) return true;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a === 169 && b === 254) return true; // 链路本地（含云元数据）
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && (b === 168 || b === 0)) return true; // 内网 / 协议分配块
+  if (a === 198 && (b === 18 || b === 19 || b === 51)) return true; // 基准测试 / 文档
+  if (a === 203 && b === 0) return true; // 文档
+  if (a >= 224) return true; // 组播 / 保留
   return false;
 }
 

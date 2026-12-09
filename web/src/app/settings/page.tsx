@@ -4,46 +4,30 @@ import Link from 'next/link';
 import { Header } from '@/components/header';
 import { DesktopPage, useDesktopOnly } from '@/components/desktop/page';
 import { ConfigIoPanel, ImagePanel, PlaybackPanel } from '@/components/source-manager';
-import { useTheme } from '@/components/theme';
+import { ThemeSelector } from '@/components/holographic/theme-selector';
+import { VISUAL_THEMES, useTheme } from '@/components/theme';
 import { useAuth } from '@/components/auth';
 
 export default function SettingsPage() {
   const desktop = useDesktopOnly();
-  const { resolved, setTheme } = useTheme();
+  const { visualTheme } = useTheme();
   const { version } = useAuth();
   if (!desktop) return <div className="min-h-screen bg-page" />;
+
+  const activeMeta = VISUAL_THEMES.find((t) => t.id === visualTheme) ?? VISUAL_THEMES[0];
 
   return (
     <>
       <DesktopPage
         kicker="PREFERENCES"
         title="设置"
-        description="所有设置只影响本机，不需要账号，也不会回传任何数据。"
+        description="所有设置仅保存在本机，四套全息主题即时生效。"
       >
         <section className="desk-card desk-section">
-          <h2>外观</h2>
-          <p>深色更适合看电影；浅色适合白天浏览。两套界面是同一套组件。</p>
-          <div className="desk-field">
-            <div>
-              <b>主题</b>
-              <span>当前：{resolved === 'dark' ? '深色' : '浅色'}</span>
-            </div>
-            <div className="desk-seg">
-              <button
-                type="button"
-                className={resolved === 'dark' ? 'desk-seg-on' : ''}
-                onClick={() => setTheme('dark')}
-              >
-                深色
-              </button>
-              <button
-                type="button"
-                className={resolved === 'light' ? 'desk-seg-on' : ''}
-                onClick={() => setTheme('light')}
-              >
-                浅色
-              </button>
-            </div>
+          <h2>全息主题</h2>
+          <p>当前：{activeMeta.name} · {activeMeta.desc}</p>
+          <div className="pt-3">
+            <ThemeSelector />
           </div>
         </section>
 
@@ -70,7 +54,7 @@ export default function SettingsPage() {
           <div className="desk-field">
             <div>
               <b>QTV</b>
-              <span>版本 {version ?? '1.1'} · 免费开源 · AGPL-3.0</span>
+              <span>版本 {version ?? '2.0.0'} · HapyRain · AGPL-3.0</span>
             </div>
             <Link href="/about" className="desk-btn">查看说明</Link>
           </div>

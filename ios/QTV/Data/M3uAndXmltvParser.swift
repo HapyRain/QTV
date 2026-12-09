@@ -179,18 +179,35 @@ enum M3uAndXmltvParser {
         if (flags & 0x02) != 0 { offset += 2 }
         guard offset < data.count - 8 else { return nil }
         let compressed = data.subdata(in: offset..<(data.count - 8))
-        let dstCapacity = max(compressed.count * 6, 256 * 1024)
-        var dstBuffer = Data(count: dstCapacity)
-        let decodedBytes = dstBuffer.withUnsafeMutableBytes { dstPtr -> Int in
-            compressed.withUnsafeBytes { srcPtr -> Int in
-                guard let dstBase = dstPtr.bindMemory(to: UInt8.self).baseAddress,
-                      let srcBase = srcPtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-                return compression_decode_buffer(dstBase, dstCapacity, srcBase, compressed.count, nil, COMPRESSION_ZLIB)
+        // XMLTV 文本的 gzip 压缩比常在 10:1 以上，固定 6 倍缓冲会直接解压失败（节目单全空）。
+        // 从保守倍数起步，缓冲区不够就翻倍重试，直到解压成功或达到上限。
+        // 上限必须封顶：max(compressed.count * 512, ...) 在压缩包 10MB 时会膨胀到 5GB，
+        // 直接 OOM。这里对「按压缩比估算的上限」和「硬上限」取小，初始容量也必须钳在上限内
+        // （否则 >6MB 压缩包会让 capacity > maxCapacity，循环一次都不跑直接返回 nil）。
+        let maxCapacity = min(max(compressed.count * 512, 32 * 1024 * 1024), 96 * 1024 * 1024)
+        var capacity = min(max(compressed.count * 16, 256 * 1024), maxCapacity)
+        while true {
+            var dstBuffer = Data(count: capacity)
+            let decodedBytes = dstBuffer.withUnsafeMutableBytes { dstPtr -> Int in
+                compressed.withUnsafeBytes { srcPtr -> Int in
+                    guard let dstBase = dstPtr.bindMemory(to: UInt8.self).baseAddress,
+                          let srcBase = srcPtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                    return compression_decode_buffer(dstBase, capacity, srcBase, compressed.count, nil, COMPRESSION_ZLIB)
+                }
             }
+            // 注意：缓冲区不够时 compression_decode_buffer 不是返回 0，而是写满缓冲区并
+            // 返回 capacity（截断）。因此只有 decodedBytes > 0 且 < capacity 才是真正解压完成，
+            // 否则必须翻倍重试——否则会直接返回半截 XML，节目单解析失败。
+            if decodedBytes > 0 && decodedBytes < capacity {
+                dstBuffer.count = decodedBytes
+                return dstBuffer
+            }
+            // 0 表示输入损坏 / 不是合法 zlib 流：直接失败，别再翻倍分配临时缓冲
+            // （否则 256KB→…→64MB 一路空转，浪费时间与内存）。只有「写满缓冲区」
+            // (decodedBytes == capacity) 且尚未达到 maxCapacity 时才需要扩大重试。
+            if decodedBytes == 0 || capacity >= maxCapacity { return nil }
+            capacity = min(capacity * 2, maxCapacity)
         }
-        guard decodedBytes > 0 else { return nil }
-        dstBuffer.count = decodedBytes
-        return dstBuffer
     }
 
     private static func decodeXmlText(_ raw: String) -> String {

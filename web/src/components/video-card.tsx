@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent } from 'react';
 import type { SearchResultItem, SourceConfig } from '@/lib/types';
 import { useAppStore } from '@/lib/store';
 import { qualityKey } from '@/lib/quality';
@@ -58,10 +58,18 @@ export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
   return groups;
 }
 
+/** 指针光学反射位置写入（纯 CSS 变量，零 React 重渲染） */
+function handleSpatialPointerMove(e: MouseEvent<HTMLElement>) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+  e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+}
+
 /**
- * 移动端映画流光聚合影片卡：
- * - 单源：点击直达详情 Bottom Sheet；
- * - 多源：显示「N 源」流光角标 + 最高画质胶囊，点击丝滑展开各源实时画质排行列表。
+ * QTV v2.0 空间光学聚合影片卡：
+ * - 指针光斑镜面反射 + 弹簧悬浮反馈；
+ * - 修复流式聚合更新封面地址时 imgFailed 未重置的边界 Bug；
+ * - 多源展开时平滑展示画质实测排行与流光进度条。
  */
 export function AggregatedCard({
   group,
@@ -76,8 +84,13 @@ export function AggregatedCard({
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const [imgFailed, setImgFailed] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const showImg = !!group.pic && !imgFailed;
 
+  // 流式检索后到达的源可能带来有效封面，封面 URL 变化时重置失败态
+  useEffect(() => {
+    setImgFailed(false);
+  }, [group.pic]);
+
+  const showImg = !!group.pic && !imgFailed;
   const multi = group.items.length > 1;
   const adult = useMemo(() => group.items.some((i) => i.isAdult), [group.items]);
 
@@ -131,13 +144,14 @@ export function AggregatedCard({
   return (
     <div
       ref={inViewRef}
+      onMouseMove={handleSpatialPointerMove}
       className={cn(
-        'card transition-all duration-200',
-        multi && expanded && 'ring-1 ring-accent/50 bg-surface-raised/90'
+        'spatial-card',
+        multi && expanded && 'ring-1 ring-accent/55 bg-surface-raised/95'
       )}
     >
       <div
-        className="pressable flex h-full cursor-pointer p-2.5 gap-3 focus-visible:outline-none"
+        className="pressable flex h-full cursor-pointer p-3 gap-3.5 focus-visible:outline-none"
         role="button"
         tabIndex={0}
         aria-expanded={multi ? expanded : undefined}
@@ -150,18 +164,18 @@ export function AggregatedCard({
         }}
       >
         {showImg ? (
-          <div className="relative flex-shrink-0 w-[92px] aspect-[2/3] rounded-xl overflow-hidden bg-chip shadow-md ring-1 ring-white/5">
+          <div className="relative flex-shrink-0 w-[94px] aspect-[2/3] rounded-2xl overflow-hidden bg-chip shadow-md ring-1 ring-white/10">
             <SmartImage
               url={group.pic}
               mode={imageProxyMode}
               customProxy={customImageProxy}
               alt={group.name}
-              className="absolute inset-0 h-full w-full object-cover"
+              className="absolute inset-0 h-full w-full object-cover transition-transform duration-500 group-hover:scale-105"
               onExhausted={() => setImgFailed(true)}
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-transparent to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
             {multi && (
-              <span className="absolute top-1.5 left-1.5 rounded-full bg-black/75 backdrop-blur-md px-2 py-0.5 text-[10px] text-accent font-semibold num">
+              <span className="absolute top-1.5 left-1.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15 px-2 py-0.5 text-[10px] text-accent font-semibold num">
                 {group.items.length} 源
               </span>
             )}
@@ -172,7 +186,7 @@ export function AggregatedCard({
             )}
           </div>
         ) : (
-          <div className="relative flex-shrink-0 w-[92px] aspect-[2/3] rounded-xl bg-chip flex items-center justify-center ring-1 ring-white/5">
+          <div className="relative flex-shrink-0 w-[94px] aspect-[2/3] rounded-2xl bg-chip flex items-center justify-center ring-1 ring-white/10">
             <Icon name="tv" className="w-7 h-7 text-faint" />
             {multi && (
               <span className="absolute top-1.5 left-1.5 rounded-full bg-black/75 px-2 py-0.5 text-[10px] text-accent font-semibold num">
@@ -184,11 +198,13 @@ export function AggregatedCard({
 
         <div className="flex flex-col flex-grow min-w-0 py-0.5">
           <div className="flex-grow">
-            <h3 className="font-bold text-[15px] text-content leading-snug mb-1.5 line-clamp-2" title={group.name}>
+            <h3 className="font-bold text-[15px] text-content leading-snug mb-1.5 line-clamp-2 tracking-tight" title={group.name}>
               {group.name}
             </h3>
             <div className="flex flex-wrap gap-1.5 mb-2">
-              {group.typeName && <span className="tag bg-accent/14 text-accent">{group.typeName}</span>}
+              {group.typeName && (
+                <span className="tag bg-accent/14 text-accent border border-accent/20">{group.typeName}</span>
+              )}
               {group.year && <span className="tag bg-chip text-muted num">{group.year}</span>}
               {adult && <span className="tag bg-pink-500/15 text-pink-400">18+</span>}
               {singleKey && (
@@ -202,7 +218,7 @@ export function AggregatedCard({
             <p className="text-xs text-muted line-clamp-1">{group.remarks || '点击查看剧集与播放源'}</p>
           </div>
 
-          <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-line/50">
+          <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-line/45">
             <span className="text-xs font-medium text-faint truncate">
               {multi ? `聚合 ${group.items.length} 个播放源` : group.items[0].sourceName}
             </span>
@@ -211,7 +227,7 @@ export function AggregatedCard({
                 {progress.best && (
                   <span className="tag bg-accent/15 text-accent font-semibold num">{progress.best}</span>
                 )}
-                <span className="inline-flex items-center gap-0.5 text-xs font-medium text-accent">
+                <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent">
                   {expanded ? '收起' : '选源'}
                   <Icon
                     name="chevronDown"
@@ -220,7 +236,7 @@ export function AggregatedCard({
                 </span>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-0.5 text-xs font-medium text-accent shrink-0">
+              <span className="inline-flex items-center gap-0.5 text-xs font-semibold text-accent shrink-0">
                 选集
                 <Icon name="chevronRight" className="w-3.5 h-3.5" />
               </span>
@@ -230,10 +246,10 @@ export function AggregatedCard({
       </div>
 
       {multi && expanded && (
-        <div className="border-t border-line/60 px-3 py-2.5 bg-surface/60 animate-fade-in">
+        <div className="border-t border-line/55 px-3 py-3 bg-surface/75 backdrop-blur-md">
           <div className="flex items-center justify-between gap-2 mb-2">
             <p className="text-[11px] font-medium text-muted">
-              优选播放源（按实测画质排序）{sharedRemarks ? ` · ${sharedRemarks}` : ''}
+              优选播放源 · 按实测画质排序{sharedRemarks ? ` · ${sharedRemarks}` : ''}
             </p>
             {progress.total > 0 &&
               (progress.done < progress.total ? (
@@ -267,10 +283,10 @@ export function AggregatedCard({
                   tabIndex={0}
                   className={cn(
                     'pressable flex w-full min-w-0 items-center gap-2.5 rounded-xl border px-3 py-2.5',
-                    'text-xs cursor-pointer transition-colors',
+                    'text-xs cursor-pointer transition-all',
                     isBest
-                      ? 'border-accent/45 bg-accent/10 text-content'
-                      : 'border-line/60 bg-chip/70 text-content hover:bg-hover'
+                      ? 'border-accent/50 bg-accent/12 text-content shadow-sm'
+                      : 'border-line/55 bg-chip/65 text-content hover:bg-hover hover:border-line'
                   )}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -285,7 +301,7 @@ export function AggregatedCard({
                 >
                   <span className="font-semibold truncate flex-1 min-w-0">{item.sourceName}</span>
                   {isBest && (
-                    <span className="rounded-full bg-accent/20 px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+                    <span className="rounded-full bg-accent/20 px-2 py-0.5 text-[10px] font-semibold text-accent">
                       最佳
                     </span>
                   )}
@@ -311,11 +327,17 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [item.pic]);
+
   const showImg = !!item.pic && !imgFailed;
 
   return (
     <div
-      className="card pressable cursor-pointer h-full p-2.5 flex gap-3"
+      onMouseMove={handleSpatialPointerMove}
+      className="spatial-card pressable cursor-pointer h-full p-2.5 flex gap-3"
       role="button"
       tabIndex={0}
       onClick={onClick}
@@ -327,7 +349,7 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
       }}
     >
       {showImg ? (
-        <div className="relative flex-shrink-0 w-[92px] aspect-[2/3] rounded-xl overflow-hidden bg-chip">
+        <div className="relative flex-shrink-0 w-[92px] aspect-[2/3] rounded-2xl overflow-hidden bg-chip ring-1 ring-white/10">
           <SmartImage
             url={item.pic}
             mode={imageProxyMode}
@@ -338,7 +360,7 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
           />
         </div>
       ) : (
-        <div className="flex-shrink-0 w-[92px] aspect-[2/3] rounded-xl bg-chip flex items-center justify-center">
+        <div className="flex-shrink-0 w-[92px] aspect-[2/3] rounded-2xl bg-chip flex items-center justify-center">
           <Icon name="tv" className="w-7 h-7 text-faint" />
         </div>
       )}

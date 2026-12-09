@@ -28,8 +28,10 @@ signing.properties
 .eslintcache
 coverage/
 *.tsbuildinfo
+.smoke/
 
 # 前端（web/）
+node_modules/
 web/node_modules/
 web/.next/
 web/out/
@@ -52,6 +54,7 @@ windows/out/
 
 # 本地工具配置
 .commandcode/
+.mimocode/
 
 # 本地过程笔记（不发布）
 NOTES.md

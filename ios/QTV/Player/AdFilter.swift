@@ -10,9 +10,27 @@ enum AdFilter {
     private static let adUrlRegex = try! NSRegularExpression(pattern: "adjump|advert|/ads?/", options: [.caseInsensitive])
     private static let extInfRegex = try! NSRegularExpression(pattern: "^#EXTINF:([\\d.]+)")
     private static let uriAttrRegex = try! NSRegularExpression(pattern: "URI=\"([^\"]+)\"")
+    private static let aes128Regex = try! NSRegularExpression(pattern: "METHOD=AES-128", options: [.caseInsensitive])
+    private static let explicitIvRegex = try! NSRegularExpression(pattern: "IV=0x[0-9a-fA-F]+", options: [.caseInsensitive])
+
+    /// 是否存在「AES-128 但没有显式 IV」的密钥行（与 src/lib/m3u8.ts 对齐）：
+    /// 隐式 IV 按 EXT-X-MEDIA-SEQUENCE + 分片序号推导，剔除广告分片会让后续序号错位导致解密损坏。
+    private static func hasImplicitIvAes(_ m3u8: String) -> Bool {
+        for line in m3u8.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard t.hasPrefix("#EXT-X-KEY") else { continue }
+            let range = NSRange(t.startIndex..<t.endIndex, in: t)
+            guard aes128Regex.firstMatch(in: t, options: [], range: range) != nil else { continue }
+            if explicitIvRegex.firstMatch(in: t, options: [], range: range) == nil {
+                return true
+            }
+        }
+        return false
+    }
 
     static func stripAdGroups(_ m3u8: String) -> String {
         if m3u8.isEmpty { return "" }
+        if hasImplicitIvAes(m3u8) { return m3u8 }
         return stripLeadingDisc(
             stripLeadAdGroup(
                 stripInterstitialAdGroups(
@@ -198,8 +216,8 @@ enum AdFilter {
         return kept.count == lines.count ? content : kept.joined(separator: "\n")
     }
 
-    /// 代理 M3U8 清单时：可选剥离广告分片，并将相对分片/子清单/密钥地址重写为本地 `/api/proxy?url=...`
-    static func rewriteM3u8Playlist(_ content: String, baseUrl: String, adFilter: Bool) -> String {
+    /// 代理 M3U8 清单时：可选剥离广告分片，并将相对分片/子清单/密钥地址重写为本地代理前缀（点播 `/api/proxy`，直播 `/api/live/stream`）
+    static func rewriteM3u8Playlist(_ content: String, baseUrl: String, adFilter: Bool, proxyPath: String = "/api/proxy") -> String {
         let filtered = adFilter ? stripAdGroups(content) : content
         guard let base = URL(string: baseUrl) else { return filtered }
 
@@ -212,7 +230,7 @@ enum AdFilter {
             var allowed = CharacterSet.urlQueryAllowed
             allowed.remove(charactersIn: "&+=?")
             let encoded = resolved.addingPercentEncoding(withAllowedCharacters: allowed) ?? resolved
-            return "/api/proxy?url=\(encoded)\(adFilter ? "&adFilter=1" : "")"
+            return "\(proxyPath)?url=\(encoded)\(adFilter ? "&adFilter=1" : "")"
         }
 
         return filtered.components(separatedBy: "\n").map { line in

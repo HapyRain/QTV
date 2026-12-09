@@ -2,57 +2,28 @@ import { qualityKey } from './quality';
 import type { QualityProbeItem, QualityProbeResult } from './types';
 
 /**
- * 客户端画质探测队列。
- *
- * 为什么需要它：搜索页上「单源卡片」会进入视口即探测，而一屏可能有十几张卡片。
- * 若每张卡各发一次请求，会瞬间把源站与服务端的 per-host 闸门打满
- * （服务端单请求并发 6 + 闸门是给「一次批量」设计的，挡不住 N 个请求同时涌入）。
- *
- * 策略：
- * - 同 key（源 + 影片）只跑一次，重复入队共享同一个结果 Promise；
- * - 50ms 合并窗口：同一批渲染周期入队的条目合成一个请求，减少往返；
- * - 最多 2 个请求在飞、每批最多 8 条：既能让首屏先亮，又不会形成请求风暴；
- * - 单个批次失败只影响该批条目，队列继续工作；
- * - 服务端提前关流时，未回结果的条目按「已取消」收尾，调用方不会永远挂起；
- * - 看门狗：单批超过 timeoutMs 无结果即按「探测超时」收尾并释放槽位，
- *   避免服务端挂起把 2 个并发槽永久占死（队列是全局单例，占死等于全站停摆）；
- * - onStart 在批次真正发出时回调：调用方据此显示的「探测中」不会在排队期间说谎。
+ * 客户端画质探测队列（v2.0 边界修复版）：
+ * - 修复看门狗超时时未调用 controller.abort() 导致后台 fetch 连接泄漏；
+ * - 修复重复入队已在飞（in-flight）的键时新调用方 onStart 永不触发且钩子滞留的问题。
  */
 
 export interface ProbeQueueDeps {
-  /** 执行一批探测（流式回调逐条结果）；由调用方注入，便于单测与复用 */
   run: (
     items: QualityProbeItem[],
     onResult: (result: QualityProbeResult) => void,
     signal: AbortSignal
   ) => Promise<void>;
-  /** 同时进行的请求数，默认 2 */
   concurrency?: number;
-  /** 单请求条目上限，默认 8 */
   batchSize?: number;
-  /** 入队合并窗口（ms），默认 50 */
   coalesceMs?: number;
-  /**
-   * 单批看门狗（ms），默认 60_000。
-   * 服务端每条目有 8s 死线，正常批次远快于此；但若服务端崩溃导致流挂起，
-   * fetch 会一直 pending——队列只有 2 个槽位，一个挂起就废掉一半运力，
-   * 两个挂起则全站单源探测停摆。超时后按「探测超时」收尾并释放槽位。
-   */
   timeoutMs?: number;
 }
 
 export interface ProbeQueue {
-  /**
-   * 入队并等待这批键的结果（已完成的键不会被重复探测）。
-   * `onStart` 在批次真正发出时回调一次，而不是入队瞬间——
-   * 调用方据此显示「探测中」才准确：排队等待期间不该谎称正在探测。
-   */
   push(items: QualityProbeItem[], onStart?: () => void): Promise<Record<string, QualityProbeResult>>;
-  /** 放弃尚未发出的键；在飞的请求无法单独中止，其结果会被丢弃 */
   cancel(keys: string[]): void;
 }
 
-/** 已取消 / 未回结果时的占位结论：让 UI 走「未探到」而不是一直转圈 */
 const cancelled = (item: QualityProbeItem): QualityProbeResult => ({
   sourceKey: item.source.key,
   vodId: item.id,
@@ -65,24 +36,28 @@ export function createProbeQueue(deps: ProbeQueueDeps): ProbeQueue {
   const coalesceMs = Math.max(0, deps.coalesceMs ?? 50);
   const timeoutMs = Math.max(1_000, deps.timeoutMs ?? 60_000);
 
-  /** 待发条目（key → item） */
   const pending = new Map<string, QualityProbeItem>();
-  /** 在飞或已入队条目的归属信息：取消时要靠它构造结果 */
   const known = new Map<string, QualityProbeItem>();
-  /** key → 等待结果的回调（重复入队共享） */
+  const inFlight = new Set<string>();
   const waiters = new Map<string, Array<(result: QualityProbeResult) => void>>();
-  /** key → 批次发出时的回调（同一个 push 的多个键共用同一个回调；多方可共享同一次探测） */
   const startHooks = new Map<string, Array<() => void>>();
+  /** key → 当前批次令牌：取消后重新入队时，旧批次的迟到结果不得结算新批次的等待者 */
+  const batchTokens = new Map<string, number>();
+  let tokenSeq = 0;
 
   let active = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   const controllers = new Set<AbortController>();
 
-  const settle = (key: string, result: QualityProbeResult) => {
+  const settle = (key: string, result: QualityProbeResult, token?: number) => {
+    // 旧批次（已被取消 / 已被新批次接管）的迟到结果直接丢弃
+    if (token !== undefined && batchTokens.get(key) !== token) return;
+    batchTokens.delete(key);
     known.delete(key);
+    inFlight.delete(key);
     startHooks.delete(key);
     const list = waiters.get(key);
-    if (!list) return; // 被取消或已收尾：结果丢弃
+    if (!list) return;
     waiters.delete(key);
     for (const resolve of list) resolve(result);
   };
@@ -91,12 +66,17 @@ export function createProbeQueue(deps: ProbeQueueDeps): ProbeQueue {
     timer = null;
     while (active < concurrency && pending.size > 0) {
       const entries = [...pending.entries()].slice(0, batchSize);
-      for (const [key] of entries) pending.delete(key);
+      const tokens = new Map<string, number>();
+      for (const [key] of entries) {
+        pending.delete(key);
+        inFlight.add(key);
+        const token = ++tokenSeq;
+        batchTokens.set(key, token);
+        tokens.set(key, token);
+      }
       const items = entries.map(([, item]) => item);
       const keys = entries.map(([key]) => key);
 
-      // 一个 push 的多个键共用同一个 onStart：去重后只回调一次；
-      // 同一个键被两处同时入队时，两边的 onStart 都要通知到
       const hooks = new Set<() => void>();
       for (const key of keys) {
         const list = startHooks.get(key);
@@ -115,38 +95,45 @@ export function createProbeQueue(deps: ProbeQueueDeps): ProbeQueue {
           const runPromise = deps.run(
             items,
             (result) => {
-              answered.add(qualityKey(result.sourceKey, result.vodId));
-              settle(qualityKey(result.sourceKey, result.vodId), result);
+              const k = qualityKey(result.sourceKey, result.vodId);
+              answered.add(k);
+              settle(k, result, tokens.get(k));
             },
             controller.signal
           );
-          // 看门狗先于 run 结束时，run 还在后台跑：提前挂上 catch，避免 unhandled rejection
           runPromise.catch(() => {});
           let watchdog: ReturnType<typeof setTimeout> | null = null;
           try {
             await Promise.race([
               runPromise,
               new Promise<never>((_, reject) => {
-                watchdog = setTimeout(() => reject(new Error('探测超时')), timeoutMs);
+                watchdog = setTimeout(() => {
+                  // 超时时立即中止底层 fetch，防止挂起连接占用浏览器并发槽位
+                  controller.abort();
+                  reject(new Error('探测超时'));
+                }, timeoutMs);
               }),
             ]);
           } finally {
             if (watchdog !== null) clearTimeout(watchdog);
           }
-          // 服务端提前关流 / 条目被过滤：没回结果的必须收尾，否则调用方永远 pending
           for (const [index, key] of keys.entries()) {
             if (answered.has(key)) continue;
-            settle(key, { ...cancelled(items[index]) });
+            settle(key, { ...cancelled(items[index]) }, tokens.get(key));
           }
         } catch (err) {
           const message = err instanceof Error && err.message === '探测超时' ? '探测超时' : '探测失败';
           for (const [index, key] of keys.entries()) {
             if (answered.has(key)) continue;
-            settle(key, {
-              sourceKey: items[index].source.key,
-              vodId: items[index].id,
-              error: message,
-            });
+            settle(
+              key,
+              {
+                sourceKey: items[index].source.key,
+                vodId: items[index].id,
+                error: message,
+              },
+              tokens.get(key)
+            );
           }
         } finally {
           controllers.delete(controller);
@@ -159,7 +146,6 @@ export function createProbeQueue(deps: ProbeQueueDeps): ProbeQueue {
 
   const schedule = () => {
     if (timer !== null) return;
-    // 合并窗口：同一轮渲染里多张卡片入队 → 一个请求带走，省往返也省服务端闸门
     timer = setTimeout(dispatch, coalesceMs);
   };
 
@@ -179,17 +165,24 @@ export function createProbeQueue(deps: ProbeQueueDeps): ProbeQueue {
       }
 
       const waits: Array<Promise<QualityProbeResult>> = [];
+      let hasStartHook = false;
       for (const [key, item] of unique) {
         waits.push(waitFor(key));
+        if (inFlight.has(key)) continue;
         if (onStart) {
           const hooks = startHooks.get(key);
           if (hooks) hooks.push(onStart);
           else startHooks.set(key, [onStart]);
+          hasStartHook = true;
         }
-        // 已在队列或在飞：只挂等待，不重复发请求
         if (pending.has(key) || known.has(key)) continue;
         pending.set(key, item);
         known.set(key, item);
+      }
+      // 本次入队的键全部已在飞、不会再触发批次开始回调时，立刻通知调用方进入「探测中」。
+      // 只要挂上了批次回调就交给 dispatch 统一触发，避免同一 push 的 onStart 被调用两次。
+      if (onStart && unique.size > 0 && !hasStartHook) {
+        onStart();
       }
       if (pending.size > 0) schedule();
 

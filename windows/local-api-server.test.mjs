@@ -54,7 +54,7 @@ const M3U8_TEXT = `#EXTM3U
 /** 出网桩：按 URL 返回上面的夹具；未覆盖的 URL 直接 404，避免测试偷偷联网 */
 function installFetchStub() {
   const realFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
+    globalThis.fetch = async (input, init) => {
     const url = String(typeof input === 'string' ? input : input?.url || input);
     if (url.includes('/api.php/provide/vod') && url.includes('ac=videolist') && url.includes('ids=101')) {
       return new Response(CMS_DETAIL_XML, {
@@ -78,6 +78,35 @@ function installFetchStub() {
       return new Response(M3U8_TEXT, {
         status: 200,
         headers: { 'content-type': 'application/vnd.apple.mpegurl' },
+      });
+    }
+    if (url.includes('/media.mp4')) {
+      const body = 'A'.repeat(4096);
+      const range = init?.headers?.Range || init?.headers?.range;
+      if (typeof range === 'string') {
+        const m = /^bytes=(\d+)-(\d*)$/.exec(range);
+        if (m) {
+          const start = Number(m[1]);
+          const end = m[2] ? Number(m[2]) : body.length - 1;
+          const slice = body.slice(start, end + 1);
+          return new Response(slice, {
+            status: 206,
+            headers: {
+              'content-type': 'video/mp4',
+              'accept-ranges': 'bytes',
+              'content-range': `bytes ${start}-${end}/${body.length}`,
+              'content-length': String(slice.length),
+            },
+          });
+        }
+      }
+      return new Response(body, {
+        status: 200,
+        headers: {
+          'content-type': 'video/mp4',
+          'accept-ranges': 'bytes',
+          'content-length': String(body.length),
+        },
       });
     }
     return new Response('not found', { status: 404, headers: { 'content-type': 'text/plain' } });
@@ -224,7 +253,7 @@ test('本地 API 契约', async (t) => {
     const res = await server.request('/api/status');
     assert.equal(res.status, 200);
     assert.equal(res.headers['access-control-allow-origin'], undefined, '同源服务不应返回 *');
-    assert.equal(JSON.parse(res.text).version, '1.1');
+    assert.equal(JSON.parse(res.text).version, '2.0.0');
   });
 
   await t.test('传入带正斜杠的 wwwDir 也能正常伺服静态页', async () => {
@@ -286,6 +315,23 @@ test('本地 API 契约', async (t) => {
       await local.close();
       fs.rmSync(downloadDir, { recursive: true, force: true });
     }
+  });
+
+  await t.test('/api/proxy 流式透传并转发 Range/206', async () => {
+    const proxy = (u) => `/api/proxy?url=${encodeURIComponent(u)}`;
+    const target = 'https://93.184.216.34/media.mp4';
+
+    const full = await server.request(proxy(target));
+    assert.equal(full.status, 200);
+    assert.equal(full.headers['content-type'], 'video/mp4');
+    assert.equal(full.headers['content-length'], '4096');
+    assert.equal(full.text.length, 4096);
+
+    const part = await server.request(proxy(target), { headers: { Range: 'bytes=0-99' } });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers['content-range'], 'bytes 0-99/4096');
+    assert.equal(part.headers['accept-ranges'], 'bytes');
+    assert.equal(part.text.length, 100);
   });
 
   await t.test('缓存目录本身是 junction/短名时仍能读到围栏内文件', async () => {
@@ -361,6 +407,62 @@ test('安全边界：Host / SSRF 保留段 / 成人过滤', async (t) => {
     }
   });
 
+  await t.test('liveAllowPrivate 仅放行 /api/live/* 局域网段，且仍拦截 /api/proxy 与回环/元数据', async () => {
+    const lanStream = 'http://192.168.1.50/live/index.m3u8';
+    const lanProxy = `/api/proxy?url=${encodeURIComponent(lanStream)}`;
+    const lanLive = `/api/live/stream?url=${encodeURIComponent(lanStream)}`;
+
+    // 默认关：直播流与测活均拒绝局域网地址
+    const beforeLive = await server.request(lanLive);
+    assert.equal(beforeLive.status, 403, '默认关闭时 /api/live/stream 应拒绝局域网地址');
+    const beforeProbe = await server.request('/api/live/probe', {
+      method: 'POST',
+      body: { urls: [lanStream] },
+    });
+    assert.equal(beforeProbe.status, 200);
+    assert.equal(JSON.parse(beforeProbe.text).results[0].ok, false, '默认关闭时 /api/live/probe 应拒绝局域网地址');
+
+    // 开启 liveAllowPrivate
+    const toggleOn = await server.request('/api/player-state?liveAllowPrivate=1');
+    assert.equal(toggleOn.status, 200);
+    assert.equal(JSON.parse(toggleOn.text).state.liveAllowPrivate, true);
+
+    try {
+      const afterLive = await server.request(lanLive);
+      assert.equal(afterLive.status, 200, '开启后 /api/live/stream 应放行局域网 IPTV');
+      assert.ok(afterLive.text.includes('/api/live/stream?url='), 'M3U8 子分片应继续走 /api/live/stream');
+
+      const afterProbe = await server.request('/api/live/probe', {
+        method: 'POST',
+        body: { urls: [lanStream] },
+      });
+      assert.equal(afterProbe.status, 200);
+      assert.equal(JSON.parse(afterProbe.text).results[0].ok, true, '开启后 /api/live/probe 应能探测局域网流');
+
+      // /api/proxy（点播/图片）仍必须严格拒绝局域网
+      const stillBlockedProxy = await server.request(lanProxy);
+      assert.equal(stillBlockedProxy.status, 403, '开启内网直播后 /api/proxy 仍必须拒绝局域网地址');
+
+      // 回环 / 链路本地云元数据 / 组播在开启后仍必须严格拒绝
+      for (const forbidden of [
+        'http://127.0.0.1:8080/live.m3u8',
+        'http://localhost:8080/live.m3u8',
+        'http://169.254.169.254/latest/meta-data/',
+        'http://[::1]/live.m3u8',
+        'http://[fe80::1]/live.m3u8',
+      ]) {
+        const res = await server.request(`/api/live/stream?url=${encodeURIComponent(forbidden)}`);
+        assert.equal(res.status, 403, `开启内网直播后 ${forbidden} 仍必须被 403 拒绝`);
+      }
+    } finally {
+      await server.request('/api/player-state?liveAllowPrivate=0');
+    }
+
+    // 关闭后立即恢复拦截
+    const afterOff = await server.request(lanLive);
+    assert.equal(afterOff.status, 403, '关闭后 /api/live/stream 应立即恢复拦截');
+  });
+
   await t.test('filterAdult 对条目级成人内容生效', async () => {
     const source = {
       key: 'adult',
@@ -381,4 +483,116 @@ test('安全边界：Host / SSRF 保留段 / 成人过滤', async (t) => {
     assert.equal(raw.status, 200);
     assert.equal(JSON.parse(raw.text).list.length, 1, '关闭过滤时应保留');
   });
+});
+
+test('v2.0 算法与边界回归：stripM3u8Ads 保留显式 IV 密钥、放过隐式 IV 加密流且不误删多分组正片', async () => {
+  const { stripM3u8Ads } = await import('./local-api-server.mjs');
+  // 1. 含显式 IV 的 EXT-X-KEY 广告段被剔除时，密钥声明必须保留
+  const m3uWithExplicitIvKey = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-TARGETDURATION:10',
+    '#EXTINF:125.0,',
+    'main1.ts',
+    '#EXT-X-DISCONTINUITY',
+    '#EXT-X-KEY:METHOD=AES-128,URI="https://example.com/key.bin",IV=0x00000000000000000000000000000001',
+    '#EXTINF:5.0,',
+    'https://cdn.example.com/video/adjump/ad1.ts',
+    '#EXT-X-DISCONTINUITY',
+    '#EXTINF:130.0,',
+    'main2.ts',
+    '#EXT-X-ENDLIST',
+  ].join('\n');
+  const cleaned = stripM3u8Ads(m3uWithExplicitIvKey);
+  assert.ok(cleaned.includes('#EXT-X-KEY:METHOD=AES-128'), '显式 IV 的 EXT-X-KEY 必须保留');
+  assert.ok(!cleaned.includes('adjump/ad1.ts'), '广告分片必须被剔除');
+  assert.ok(cleaned.includes('main1.ts') && cleaned.includes('main2.ts'), '正片分片必须完整保留');
+
+  // 1b. AES-128 无显式 IV（隐式 IV 依赖分片序号）：剔除广告会破坏后续分片解密，必须整份原样放过
+  const m3uWithImplicitIvKey = [
+    '#EXTM3U',
+    '#EXT-X-VERSION:3',
+    '#EXT-X-TARGETDURATION:10',
+    '#EXT-X-KEY:METHOD=AES-128,URI="https://example.com/key.bin"',
+    '#EXTINF:125.0,',
+    'main1.ts',
+    '#EXT-X-DISCONTINUITY',
+    '#EXTINF:5.0,',
+    'https://cdn.example.com/video/adjump/ad1.ts',
+    '#EXT-X-DISCONTINUITY',
+    '#EXTINF:130.0,',
+    'main2.ts',
+    '#EXT-X-ENDLIST',
+  ].join('\n');
+  assert.equal(stripM3u8Ads(m3uWithImplicitIvKey), m3uWithImplicitIvKey, '隐式 IV 的 AES-128 流必须原样返回');
+
+  // 2. 同构多分组封装（如 dytt/rycjapi 每组 5 片）不得误删首组
+  const groups = [];
+  for (let g = 0; g < 5; g++) {
+    groups.push('#EXT-X-DISCONTINUITY');
+    for (let s = 0; s < 5; s++) {
+      groups.push('#EXTINF:4.0,');
+      groups.push(`seg_${g}_${s}.ts`);
+    }
+  }
+  const multiGroup = ['#EXTM3U', '#EXT-X-TARGETDURATION:5', ...groups, '#EXT-X-ENDLIST'].join('\n');
+  const kept = stripM3u8Ads(multiGroup);
+  assert.ok(kept.includes('seg_0_0.ts'), '同构多分组的首组正片不得被误删');
+  assert.ok(kept.includes('seg_4_4.ts'), '尾组正片必须完整保留');
+});
+
+test('代理：客户端断开要立刻中止仍在等响应头的上游请求', async (t) => {
+  // 回归背景：res.on('close', abort) 曾注册在 await fetchStream 之后。
+  // hls.js 拖动进度条会 abort 掉在途分片，而这些请求大多还停在「等响应头」阶段；
+  // 不中止的话会一直占着上游连接直到 15s 超时，把本地代理拖满 → 后续分片首字节
+  // 超过 10s → 命中 hls.js fragLoadPolicy → 表现为卡整 10 秒。
+  //
+  // 断言点：请求销毁（客户端断开）后，服务传给 fetch 的 AbortSignal 必须被 abort。
+  // 上游用「永不回头」的桩，保证请求稳定停在等响应头阶段。
+  const realFetch = globalThis.fetch;
+  let capturedSignal = null;
+  let abortedByClient = false;
+
+  globalThis.fetch = (input, init) => {
+    capturedSignal = init?.signal || null;
+    return new Promise((_resolve, reject) => {
+      // 永不 resolve：模拟上游迟迟不响应头
+      capturedSignal?.addEventListener('abort', () => {
+        abortedByClient = true;
+        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      });
+    });
+  };
+
+  const server = await startServer();
+  t.after(async () => {
+    globalThis.fetch = realFetch;
+    await server.close();
+  });
+
+  const target = 'https://93.184.216.34/hls/seg1.ts';
+  const proxy = `/api/proxy?url=${encodeURIComponent(target)}`;
+
+  await new Promise((resolve) => {
+    const req = http.get(`${server.base}${proxy}`);
+    req.on('error', () => resolve()); // 客户端断开后本地服务结束连接，可能报错
+    req.on('response', () => {
+      req.destroy();
+      resolve();
+    });
+    // 100ms 后模拟播放器拖动：客户端断开
+    setTimeout(() => {
+      req.destroy();
+      resolve();
+    }, 100);
+  });
+
+  // 给中止传播留出时间
+  await new Promise((resolve) => setTimeout(resolve, 300));
+
+  assert.ok(capturedSignal, '服务必须把客户端断开信号传给 fetch');
+  assert.ok(
+    abortedByClient || capturedSignal.aborted,
+    '客户端断开后，等响应头的上游 fetch 必须被 abort（不能拖到 15s 超时）'
+  );
 });

@@ -25,6 +25,8 @@ import { useToast } from '@/components/toast';
 import { enqueueDownload, requestShowDownloadManager } from '@/components/download-manager';
 import { Icon } from '@/components/icon';
 import { Header } from '@/components/header';
+import { MobileProjector } from '@/components/holographic/mobile-projector';
+import { consumeCinemaLaunchHandoff } from '@/lib/cinema-handoff';
 import { useAuth } from '@/components/auth';
 import { resolveSource, useAppStore } from '@/lib/store';
 import { qualityKey, qualityLabel } from '@/lib/quality';
@@ -37,9 +39,35 @@ import {
   upsertHistory,
   db,
 } from '@/lib/db';
-import { cn } from '@/lib/utils';
+import { cn, buildWatchUrl } from '@/lib/utils';
+import { loadWatchBackupRoutes } from '@/lib/smart-route-picker';
 
 const EPISODE_CHUNK_SIZE = 50;
+const AUTO_FAILOVER_KEY = 'qtv-watch-auto-tried-v1';
+const AUTO_FAILOVER_TTL = 60 * 60_000;
+
+function readTriedRoutes(title: string): Set<string> {
+  try {
+    const raw = sessionStorage.getItem(`${AUTO_FAILOVER_KEY}:${title}`);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as { at?: number; keys?: string[] };
+    if (!parsed.keys || Date.now() - (parsed.at ?? 0) > AUTO_FAILOVER_TTL) return new Set();
+    return new Set(parsed.keys);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveTriedRoutes(title: string, keys: Set<string>): void {
+  try {
+    sessionStorage.setItem(
+      `${AUTO_FAILOVER_KEY}:${title}`,
+      JSON.stringify({ at: Date.now(), keys: [...keys] })
+    );
+  } catch {
+    /* ignore */
+  }
+}
 
 type WatchTab = 'episodes' | 'skip' | 'info';
 
@@ -106,6 +134,13 @@ function WatchContent() {
     setChunkIndex(Math.floor(currentIndex / EPISODE_CHUNK_SIZE));
   }, [currentIndex]);
 
+  // 播放页关闭毛玻璃：Windows 透明窗会禁用视频硬件叠加层，blur 会迫使每帧走软件合成
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add('qtv-watching');
+    return () => root.classList.remove('qtv-watching');
+  }, []);
+
   const skipMarkFallback = `${sourceKey}:${vodId || currentUrl}`;
   const markKey = useMemo(
     () => skipMarkKey(videoTitle, skipMarkFallback),
@@ -125,6 +160,11 @@ function WatchContent() {
 
   const goEpisode = useCallback(
     (index: number) => {
+      // 手动切集要取消待触发的自动连播：否则 800ms 后旧定时器又切回下一集
+      if (autoNextTimer.current) {
+        clearTimeout(autoNextTimer.current);
+        autoNextTimer.current = null;
+      }
       const sp = new URLSearchParams(searchParams.toString());
       sp.set('index', String(index));
       sp.set('url', episodes[index] || directUrl);
@@ -259,6 +299,55 @@ function WatchContent() {
     ? `/api/local-file?path=${encodeURIComponent(cachedDownload.filePath)}`
     : null;
 
+  /**
+   * 静默兜底：详情失败或播放器致命错误时，从本页搜索时保存的备用线路队列里
+   * 取下一条没试过的源无感切换。tried 集合跨页面加载保存在 sessionStorage，
+   * 避免多源连续失败时来回跳。
+   */
+  const autoFailoverRef = useRef(false);
+  const tryBackupRoute = useCallback(
+    (reason: string) => {
+      if (autoFailoverRef.current) return;
+      autoFailoverRef.current = true;
+      void reason;
+      const routes = loadWatchBackupRoutes(videoTitle);
+      if (routes.length === 0) return;
+      const tried = readTriedRoutes(videoTitle);
+      const currentKey = `${sourceKey}:${vodId || currentUrl}`;
+      tried.add(currentKey);
+      const next = routes.find((r) => {
+        const key = `${r.sourceKey}:${r.vodId}`;
+        return key !== currentKey && !tried.has(key);
+      });
+      saveTriedRoutes(videoTitle, tried);
+      if (!next) return;
+      tried.add(`${next.sourceKey}:${next.vodId}`);
+      saveTriedRoutes(videoTitle, tried);
+      toast('当前线路不可用，已自动切换至备用线路', 'info');
+      router.replace(
+        buildWatchUrl({
+          sourceKey: next.sourceKey,
+          vodId: next.vodId,
+          index: currentIndex,
+          title: videoTitle,
+          sourceUrl: next.sourceUrl,
+          detail: next.detail,
+        }),
+        { scroll: false }
+      );
+    },
+    [videoTitle, sourceKey, vodId, currentUrl, currentIndex, router, toast]
+  );
+
+  useEffect(() => {
+    if (detailQuery.isError) tryBackupRoute('详情加载失败');
+  }, [detailQuery.isError, tryBackupRoute]);
+
+  // 换源/换集成功后必须重置闸门：否则备用源 2 再失败时会直接 return，永远试不到备用源 3+
+  useEffect(() => {
+    autoFailoverRef.current = false;
+  }, [sourceKey, vodId, currentIndex]);
+
   // 播放器 props 只在这里构造一次：桌面与移动两个分支渲染同一个播放器配置，换源/换集行为一致
   const playerProps: DesktopPlayerProps = {
     url: localPlaybackUrl ?? currentUrl,
@@ -293,6 +382,7 @@ function WatchContent() {
         [qualityKey(sourceKey, vodId)]: { height, from: 'play', timestamp: Date.now() },
       });
     },
+    onRequestSwitchSource: (reason) => tryBackupRoute(reason),
   };
 
   // 环境判定完成前先占位：避免桌面壳首帧按移动端布局挂载一次播放器、随后再重挂（重复拉流）
@@ -324,7 +414,12 @@ function WatchContent() {
         </>
       );
     }
-    return <div className="min-h-screen-safe flex items-center justify-center px-4">{notice}</div>;
+    return (
+      <>
+        <div className="min-h-screen-safe flex items-center justify-center px-4 pb-[calc(88px_+_env(safe-area-inset-bottom))]">{notice}</div>
+        <Header />
+      </>
+    );
   }
 
   if (desktop) {
@@ -364,91 +459,103 @@ function WatchContent() {
   }
 
   return (
-    <div className="min-h-screen-safe flex flex-col bg-page">
-      {/* 顶部沉浸固定区：导航栏 + 16:9 播放器吸顶，下滑选集或打点时视频始终可见 */}
-      <div className="sticky top-0 z-40 bg-[#06080c]/95 backdrop-blur-xl border-b border-line/60 pt-[env(safe-area-inset-top)]">
-        <header className="max-w-5xl mx-auto px-3 h-12 flex items-center gap-2">
-          <BackButton />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5">
-              <h1 className="text-sm font-semibold text-content truncate">{videoTitle}</h1>
-              {currentQualityLabel && (
-                <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-accent/15 text-accent tabular-nums">
-                  {currentQualityLabel}
-                </span>
-              )}
-              {localPlaybackUrl && (
-                <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-success/15 text-success">
-                  已缓存
-                </span>
-              )}
-            </div>
-            <p className="text-[11px] text-faint truncate tabular-nums">
-              {source.name}
-              {episodes.length > 0 && ` · 第 ${currentIndex + 1} / ${episodes.length} 集`}
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              className="btn-ghost btn-sm !px-2.5 !py-1.5 text-xs"
-              onClick={() => setSwitchOpen(true)}
-            >
-              <Icon name="refresh" className="w-3.5 h-3.5" />
-              <span>换源</span>
-            </button>
-            <button
-              type="button"
-              className="btn-ghost btn-sm !px-2.5 !py-1.5 text-xs"
-              onClick={() => {
-                if (localPlaybackUrl) {
-                  requestShowDownloadManager();
-                  return;
-                }
-                if (!currentUrl) return;
-                enqueueDownload({
-                  url: currentUrl,
-                  title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
-                  format: 'MP4',
-                  episodeKey,
-                  sourceKey,
-                  vodId,
-                  episodeIndex: currentIndex,
-                });
-              }}
-              aria-label={localPlaybackUrl ? '已缓存，打开缓存中心' : '缓存本集'}
-            >
-              <Icon name="download" className="w-3.5 h-3.5" />
-              <span className="hidden xs:inline">{localPlaybackUrl ? '已缓存' : '缓存'}</span>
-            </button>
-            <HomeButton />
-          </div>
-        </header>
-
-        {/* 16:9 播放器容器 */}
-        <div className="max-w-5xl mx-auto w-full bg-black">
-          <div className="aspect-video w-full bg-black overflow-hidden relative">
-            {localPlaybackUrl || currentUrl ? (
-              <PlayerShell {...playerProps} />
-            ) : (
-              <div className="w-full h-full flex items-center justify-center">
-                {detailQuery.isLoading ? (
-                  <Spinner size="lg" />
-                ) : (
-                  <p className="text-faint text-sm">
-                    {detailQuery.isError ? '视频加载失败，请点右上角「换源」重试' : '暂无可用播放地址'}
-                  </p>
-                )}
-              </div>
+    <MobileWatchSurface>
+      {({ revealing, setIsPlaying, setIsFullscreen, stageRef }) => (
+        <div className="min-h-screen-safe flex flex-col bg-page">
+          <div
+            ref={stageRef}
+            className={cn(
+              'qtv-m-stage-coupled relative z-[10] flex-1 flex flex-col',
+              revealing && 'qtv-m-watch-emerge'
             )}
-          </div>
-        </div>
-      </div>
+          >
+            {/* 方案 A 极简顶栏 + 16:9 沉浸影院吸顶区：彻底去除左上返回与右上首页按钮，由底部 Q 放映机轮盘接管 */}
+            <div className="sticky top-0 z-40 bg-surface/95 backdrop-blur-xl border-b border-line/60 pt-[env(safe-area-inset-top)]">
+              <header className="max-w-5xl mx-auto px-3.5 h-11 flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <h1 className="text-sm font-semibold text-content truncate">{videoTitle}</h1>
+                    {currentQualityLabel && (
+                      <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-accent/15 text-accent tabular-nums">
+                        {currentQualityLabel}
+                      </span>
+                    )}
+                    {localPlaybackUrl && (
+                      <span className="shrink-0 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-success/15 text-success">
+                        已缓存
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-faint truncate tabular-nums">
+                    {source.name}
+                    {episodes.length > 0 && ` · 第 ${currentIndex + 1} / ${episodes.length} 集`}
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm !px-2.5 !py-1.5 text-xs"
+                    onClick={() => setSwitchOpen(true)}
+                  >
+                    <Icon name="refresh" className="w-3.5 h-3.5" />
+                    <span>换源</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm !px-2.5 !py-1.5 text-xs"
+                    onClick={() => {
+                      if (localPlaybackUrl) {
+                        requestShowDownloadManager();
+                        return;
+                      }
+                      if (!currentUrl) return;
+                      enqueueDownload({
+                        url: currentUrl,
+                        title: `${videoTitle}${episodes.length > 1 ? ` 第${currentIndex + 1}集` : ''}`,
+                        format: 'MP4',
+                        episodeKey,
+                        sourceKey,
+                        vodId,
+                        episodeIndex: currentIndex,
+                      });
+                    }}
+                    aria-label={localPlaybackUrl ? '已缓存，打开缓存中心' : '缓存本集'}
+                  >
+                    <Icon name="download" className="w-3.5 h-3.5" />
+                    <span className="sm:inline hidden">{localPlaybackUrl ? '已缓存' : '缓存'}</span>
+                  </button>
+                </div>
+              </header>
 
-      {/* 下半屏移动端一体化工作台 */}
-      <main className="flex-1 max-w-5xl w-full mx-auto px-3.5 pt-3 pb-10 space-y-3">
+              {/* 16:9 播放器容器（底部带微弱受光边缘，承接掌心 Q 向上投射光束） */}
+              <div className="max-w-5xl mx-auto w-full bg-black">
+                <div className="qtv-m-player-frame aspect-video w-full bg-black overflow-hidden relative">
+                  {localPlaybackUrl || currentUrl ? (
+                    <PlayerShell
+                      {...playerProps}
+                      deferPlay={revealing}
+                      onPlayStateChange={setIsPlaying}
+                      onFullscreenChange={setIsFullscreen}
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center">
+                      {detailQuery.isLoading ? (
+                        <Spinner size="lg" />
+                      ) : (
+                        <p className="text-faint text-sm">
+                          {detailQuery.isError ? '视频加载失败，请点右上角「换源」重试' : '暂无可用播放地址'}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* 下半屏移动端一体化工作台（底部预留安全内边距，避免末行选集被掌心 Q 晶核遮挡） */}
+            <main className="flex-1 max-w-5xl w-full mx-auto px-3.5 pt-3 pb-[calc(96px_+_env(safe-area-inset-bottom))] space-y-3">
         {/* 快捷控制胶囊条：上一集 / 下一集 / 自动连播 / 离线队列 */}
-        <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-0.5">
+        <div className="flex items-center gap-2 overflow-x-auto hide-scrollbar py-0.5">
           <button
             type="button"
             className="btn-ghost btn-sm shrink-0"
@@ -551,7 +658,7 @@ function WatchContent() {
             </div>
 
             {useChunking && (
-              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+              <div className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar pb-1">
                 {chunks.map((c) => (
                   <button
                     key={c.idx}
@@ -640,18 +747,58 @@ function WatchContent() {
             </div>
           </section>
         )}
-      </main>
+            </main>
+          </div>
 
-      {switchOpen && (
-        <SwitchSourceModal
-          currentTitle={videoTitle}
-          currentSourceKey={sourceKey}
-          currentVodId={vodId}
-          currentIndex={currentIndex}
-          onClose={() => setSwitchOpen(false)}
-        />
+          {switchOpen && (
+            <SwitchSourceModal
+              currentTitle={videoTitle}
+              currentSourceKey={sourceKey}
+              currentVodId={vodId}
+              currentIndex={currentIndex}
+              onClose={() => setSwitchOpen(false)}
+            />
+          )}
+        </div>
       )}
-    </div>
+    </MobileWatchSurface>
+  );
+}
+
+/** 仅在移动端挂载的放映机衔接与影院暗场壳层（避免在桌面端提前消费跨页衔接令牌） */
+function MobileWatchSurface({
+  children,
+}: {
+  children: (ctx: {
+    revealing: boolean;
+    setIsPlaying: (playing: boolean) => void;
+    setIsFullscreen: (fs: boolean) => void;
+    stageRef: React.RefObject<HTMLDivElement | null>;
+  }) => React.ReactNode;
+}) {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [revealing, setRevealing] = useState(() => Boolean(consumeCinemaLaunchHandoff()));
+  const stageRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!revealing) return;
+    const timer = window.setTimeout(() => setRevealing(false), 580);
+    return () => window.clearTimeout(timer);
+  }, [revealing]);
+
+  return (
+    <>
+      {children({ revealing, setIsPlaying, setIsFullscreen, stageRef })}
+      <Header hideProjector />
+      <MobileProjector
+        mode="watch"
+        isPlaying={isPlaying}
+        fullscreen={isFullscreen}
+        entering={revealing}
+        stageRef={stageRef}
+      />
+    </>
   );
 }
 
@@ -667,35 +814,5 @@ function EpisodeButton({ index, active, onClick }: { index: number; active: bool
     >
       {index + 1}
     </button>
-  );
-}
-
-function BackButton() {
-  const router = useRouter();
-  return (
-    <button
-      type="button"
-      className="p-2 -ml-1.5 rounded-xl text-muted hover:text-content hover:bg-hover transition-colors"
-      onClick={() => {
-        if (window.history.length > 1) router.back();
-        else router.push('/');
-      }}
-      aria-label="返回"
-    >
-      <Icon name="chevronLeft" className="w-5 h-5" />
-    </button>
-  );
-}
-
-function HomeButton() {
-  return (
-    <Link
-      href="/"
-      className="p-2 rounded-xl text-muted hover:text-content hover:bg-hover transition-colors"
-      aria-label="回首页"
-      title="回首页"
-    >
-      <Icon name="home" className="w-4 h-4" />
-    </Link>
   );
 }

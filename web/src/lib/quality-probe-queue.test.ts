@@ -186,6 +186,69 @@ describe('createProbeQueue', () => {
     await expect(done).resolves.toMatchObject({ 's1:vod-0': { error: '探测已取消' } });
   });
 
+  it('取消后重新入队：旧批次的迟到结算不会污染新批次', async () => {
+    // 第一批永不回结果（直到手动 resolve），第二批正常回结果
+    const resumes: Array<() => void> = [];
+    let batchNo = 0;
+    const run = vi.fn((...args: RunArgs) => {
+      const [batch, onResult] = args;
+      const index = batchNo++;
+      return new Promise<void>((resolve) => {
+        resumes.push(() => {
+          if (index > 0) {
+            for (const item of batch) onResult({ sourceKey: item.source.key, vodId: item.id, height: 720 });
+          }
+          resolve();
+        });
+      });
+    });
+    const queue = createProbeQueue({ run, concurrency: 2, coalesceMs: 50 });
+    const item = items(1)[0];
+
+    const first = queue.push([item]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(run).toHaveBeenCalledTimes(1);
+
+    queue.cancel(['s1:vod-0']);
+    await expect(first).resolves.toMatchObject({ 's1:vod-0': { error: '探测已取消' } });
+
+    const second = queue.push([{ ...item }]);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(run).toHaveBeenCalledTimes(2);
+
+    let settled = false;
+    void second.then(() => {
+      settled = true;
+    });
+    // 旧批次此时才结束且没有结果：必须按过期批次丢弃
+    resumes[0]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+
+    resumes[1]();
+    await expect(second).resolves.toMatchObject({ 's1:vod-0': { height: 720 } });
+  });
+
+  it('同时含在飞与待发键时 onStart 只回调一次', async () => {
+    const { run, gates } = manualRun();
+    const queue = createProbeQueue({ run, coalesceMs: 50 });
+    const onStart = vi.fn();
+
+    const first = queue.push(items(1));
+    await vi.advanceTimersByTimeAsync(50);
+
+    const second = queue.push(
+      [items(1)[0], { source: source('s1'), id: 'vod-1' }],
+      onStart
+    );
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(onStart).toHaveBeenCalledTimes(1);
+
+    gates.forEach((gate) => gate());
+    await Promise.all([first, second]);
+  });
+
   it('空入队不产生请求', async () => {
     const run = vi.fn(async () => {});
     const queue = createProbeQueue({ run, coalesceMs: 50 });

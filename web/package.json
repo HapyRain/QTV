@@ -1,6 +1,6 @@
 {
   "name": "qtv",
-  "version": "1.0",
+  "version": "2.0.0",
   "private": true,
   "description": "QTV - 私人影视与直播聚合播放器（Next.js 前端）",
   "license": "AGPL-3.0-or-later",

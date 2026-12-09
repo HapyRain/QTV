@@ -20,6 +20,7 @@ import {
   detectSavingCapability,
   nativeSaveBridge,
   nativeSaveTarget,
+  nativeSaveBusy,
   pickSaveTarget,
   type SaveTarget,
 } from '@/lib/download-saver';
@@ -100,6 +101,18 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
   const running = useRef(new Map<string, RunningHandle>());
+  /**
+   * 已暂停但仍持有 worker 的任务：不进 running（否则原生壳并发上限为 1 时，
+   * 暂停的任务会永久占着名额，后面 waiting 的任务再也起不来）。
+   */
+  const suspended = useRef(new Map<string, RunningHandle>());
+  /**
+   * 已点「继续」但当时没有并发名额、排队等唤醒的任务 id。
+   * 它们仍是 suspended（worker 挂在 waitForResume 上），但要和「用户主动暂停」
+   * 区分开：否则在途分片的 onProgress 会把状态写回 paused，scheduleNext 见到
+   * paused 就不再调度，任务永远起不来。
+   */
+  const resumeQueued = useRef(new Set<string>());
 
   const refresh = useCallback(() => {
     void db.downloads.orderBy('createdAt').reverse().toArray().then(setTasks);
@@ -124,7 +137,20 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
 
       let lastPersistAt = 0;
       const onProgress = (p: DownloadProgress) => {
-        const status = p.status === 'done' ? 'completed' : p.status === 'error' ? 'error' : 'downloading';
+        // 已暂停的任务仍可能有在途分片回调：不能把状态改回 downloading。
+        // 「已点继续、排队等名额」的任务不是用户暂停，要显示 waiting 而不是 paused，
+        // 否则它会被写成 paused 而永远不再被调度。
+        const held = suspended.current.has(entry.id);
+        const queued = resumeQueued.current.has(entry.id);
+        const status = held
+          ? queued
+            ? 'waiting'
+            : 'paused'
+          : p.status === 'done'
+            ? 'completed'
+            : p.status === 'error'
+              ? 'error'
+              : 'downloading';
         setTasks((prev) => prev.map((t) => (t.id === entry.id ? { ...t, finished: p.current, total: p.total, status } : t)));
         const now = Date.now();
         if (p.status === 'downloading' && now - lastPersistAt < PROGRESS_PERSIST_INTERVAL_MS) return;
@@ -150,6 +176,9 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
 
       void job
         .then(async () => {
+          // 用户取消时 runDownloadJob 会正常 resolve（分片循环里直接 return），
+          // 不判 abort 会先弹「已取消」再弹「下载完成」。
+          if (abort.signal.aborted) return;
           // 原生桥只在这时才知道文件落在哪：记进库，离线播放与「打开」入口都靠它
           const savedPath = target.getSavedPath?.() ?? undefined;
           await updateEntry(entry.id, { status: 'completed', filePath: savedPath });
@@ -169,6 +198,8 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         })
         .finally(() => {
           running.current.delete(entry.id);
+          suspended.current.delete(entry.id);
+          resumeQueued.current.delete(entry.id);
           scheduleNext();
         });
     },
@@ -179,15 +210,37 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   const scheduleNext = useCallback(() => {
     void (async () => {
       const limit = maxConcurrentDownloads();
+      const all = await db.downloads.orderBy('createdAt').toArray();
+      // 先唤醒「已点继续但当时没有名额」的暂停任务：它们仍是 suspended
+      // （worker 挂在 waitIfPaused 上），必须优先占用空出来的名额，
+      // 否则会被当成 waiting 重新起一个重复任务。
+      for (const t of all) {
+        if (running.current.size >= limit) break;
+        if (!suspended.current.has(t.id)) continue;
+        // 仅唤醒「已点继续」的排队任务；真正被用户暂停的（不在 resumeQueued）不动
+        if (t.status !== 'waiting' && !resumeQueued.current.has(t.id)) continue;
+        const handle = suspended.current.get(t.id);
+        if (!handle) continue;
+        resumeQueued.current.delete(t.id);
+        suspended.current.delete(t.id);
+        running.current.set(t.id, handle);
+        handle.pause.resume();
+        await updateEntry(t.id, { status: 'downloading' });
+      }
       const runningCount = running.current.size;
       if (runningCount >= limit) return;
-      const all = await db.downloads.orderBy('createdAt').toArray();
-      const waiting = all.filter((t) => t.status === 'waiting' && !running.current.has(t.id));
+      // 原生桥只有一个保存槽位：若某个已暂停任务仍占着它（流式直写到 native target，
+      // 尚未 close），此时起新任务会在 saveBegin 处报「另一个保存任务正在进行」。
+      // 先等占用者完成/取消/恢复，它结束时会在 finally 里再次 scheduleNext。
+      if (nativeSaveBridge() && nativeSaveBusy()) return;
+      const waiting = all.filter(
+        (t) => t.status === 'waiting' && !running.current.has(t.id) && !suspended.current.has(t.id)
+      );
       for (const t of waiting.slice(0, limit - runningCount)) {
         void startTask(t);
       }
     })();
-  }, [startTask]);
+  }, [startTask, updateEntry]);
 
   useEffect(() => {
     const onAdd = (e: Event) => {
@@ -269,7 +322,31 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     const handle = running.current.get(entry.id);
     if (handle && entry.status === 'downloading') {
       handle.pause.pause();
+      // 移出 running 才能把并发名额让给排队任务；worker 仍挂在 waitIfPaused 上，
+      // 继续时从这里取回句柄直接唤醒。
+      running.current.delete(entry.id);
+      suspended.current.set(entry.id, handle);
       await updateEntry(entry.id, { status: 'paused' });
+      // 让出一个名额后立刻调度后面排队的任务
+      scheduleNext();
+      return;
+    }
+    const pausedHandle = suspended.current.get(entry.id);
+    if (pausedHandle) {
+      // 暂停中的任务（或已点继续、仍在排队）都持有 worker：只需唤醒，绝不新建
+      // SaveTarget。否则重复点「继续」会落入下面的新建分支，旧句柄泄漏、两个
+      // worker 同时写同一个原生槽位。
+      if (running.current.size >= maxConcurrentDownloads()) {
+        // 没有名额：标记排队等 scheduleNext 唤醒（不要留成 paused，否则永不调度）
+        resumeQueued.current.add(entry.id);
+        await updateEntry(entry.id, { status: 'waiting' });
+        return;
+      }
+      resumeQueued.current.delete(entry.id);
+      suspended.current.delete(entry.id);
+      running.current.set(entry.id, pausedHandle);
+      pausedHandle.pause.resume();
+      await updateEntry(entry.id, { status: 'downloading' });
       return;
     }
     if (entry.status === 'paused' || entry.status === 'waiting' || entry.status === 'error') {
@@ -293,6 +370,12 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   async function onCancelHandler(entry: DownloadTaskEntry) {
     running.current.get(entry.id)?.abort.abort();
     running.current.delete(entry.id);
+    // 暂停中的任务不在 running 里：同样要释放信号并清掉挂起的 worker
+    const pausedHandle = suspended.current.get(entry.id);
+    pausedHandle?.abort.abort();
+    pausedHandle?.pause.resume();
+    suspended.current.delete(entry.id);
+    resumeQueued.current.delete(entry.id);
     await clearDownloadChunks(entry.id);
     await db.downloads.delete(entry.id);
     refresh();

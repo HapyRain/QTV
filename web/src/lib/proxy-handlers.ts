@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
-import { checkLiveUrlAllowed, isBlockedByDNS, isValidProxyUrl } from '@/lib/ssrf';
-import { fetchWithSafeRedirects } from '@/lib/fetch-utils';
+import { allowLivePrivate, checkLiveUrlAllowed, isBlockedByDNS, isValidProxyUrl } from '@/lib/ssrf';
+import { fetchWithSafeRedirects, readBodyTextCapped } from '@/lib/fetch-utils';
 import { rewriteM3u8, LIVE_STREAM_BASE } from '@/lib/m3u8';
 
 /**
@@ -18,6 +18,7 @@ import { rewriteM3u8, LIVE_STREAM_BASE } from '@/lib/m3u8';
 const TIMEOUT_MS = parseInt(process.env.REQUEST_TIMEOUT || '8000', 10);
 const MAX_RETRIES = parseInt(process.env.MAX_RETRIES || '1', 10);
 const HEADER_TIMEOUT_MS = 15_000;
+const MAX_PLAYLIST_BYTES = 8 * 1024 * 1024;
 const UA =
   process.env.USER_AGENT ||
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
@@ -70,6 +71,9 @@ export function decodePathTarget(encodedUrl: string): string {
  */
 export async function handleProxyRequest(req: Request, targetUrl: string): Promise<Response> {
   const guarded = guardRequest(req);
+  // 未登录：只有首跳是公开图片域才放行；且后续每一跳都必须仍在同一白名单内，
+  // 否则豆瓣的 link2 之类的 302 可以把它变成任意站点的开放代理。
+  const anonymous = Boolean(guarded);
   if (guarded && !looksLikeImageUrl(targetUrl)) return guarded;
 
   if (!isValidProxyUrl(targetUrl)) {
@@ -94,10 +98,15 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
   let lastError: unknown = null;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const result = await fetchWithSafeRedirects(targetUrl, {
-        headers,
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
+      const result = await fetchWithSafeRedirects(
+        targetUrl,
+        { headers, signal: req.signal },
+        {
+          allowedHost: anonymous ? isAnonymousImageHost : undefined,
+          // 只限制等待响应头的时间：8s 的总时限会切断正在播放的 MP4/分片
+          headerTimeoutMs: TIMEOUT_MS,
+        }
+      );
       response = result.res;
       finalUrl = result.finalUrl;
       lastError = null;
@@ -107,20 +116,45 @@ export async function handleProxyRequest(req: Request, targetUrl: string): Promi
     }
   }
   if (!response) {
-    return new NextResponse(
-      `代理请求失败: ${lastError instanceof Error ? lastError.message : '未知错误'}`,
-      { status: 502 }
-    );
+    // 不把连接层/DNS 错误原文回给客户端：其中包含解析到的内网地址，
+    // 会变成可枚举内网拓扑的探测 oracle。详情只写服务端日志。
+    console.warn('[proxy] upstream failed:', targetUrl, lastError);
+    return new NextResponse('代理请求失败', { status: 502 });
+  }
+
+  // 双保险：最终落点仍须在白名单内（跳转白名单已逐跳检查过）
+  if (anonymous) {
+    try {
+      if (!isAnonymousImageHost(new URL(finalUrl).hostname)) {
+        try { await response.body?.cancel(); } catch { /* ignore */ }
+        return new NextResponse('不允许代理该目标', { status: 403 });
+      }
+    } catch {
+      return new NextResponse('无效的 URL', { status: 400 });
+    }
   }
 
   const contentType = response.headers.get('content-type') || '';
   const isM3u8 =
     contentType.includes('mpegurl') || contentType.includes('x-mpegurl') ||
-    targetUrl.toLowerCase().endsWith('.m3u8');
+    finalUrl.toLowerCase().split('?')[0].endsWith('.m3u8');
 
   // m3u8 文本：重写为代理地址（以重定向后的最终 URL 为 base 解析相对地址）
   if (isM3u8) {
-    const text = await response.text();
+    const declared = Number(response.headers.get('content-length') || 0);
+    if (declared > MAX_PLAYLIST_BYTES) {
+      try { await response.body?.cancel(); } catch { /* ignore */ }
+      return new NextResponse('播放列表体积过大', { status: 413 });
+    }
+    let text: string;
+    try {
+      text = await readBodyTextCapped(response, MAX_PLAYLIST_BYTES);
+    } catch (err) {
+      return new NextResponse(
+        err instanceof Error ? err.message : '播放列表读取失败',
+        { status: 413 }
+      );
+    }
     return new NextResponse(rewriteM3u8(text, finalUrl), {
       status: response.status,
       headers: {
@@ -186,7 +220,7 @@ export async function handleLiveStreamRequest(req: Request, targetUrl: string): 
     const result = await fetchWithSafeRedirects(
       targetUrl,
       { headers, signal: controller.signal },
-      { allowPrivate: true, headerTimeoutMs: HEADER_TIMEOUT_MS }
+      { allowPrivate: allowLivePrivate(), headerTimeoutMs: HEADER_TIMEOUT_MS }
     );
     response = result.res;
     finalUrl = result.finalUrl;

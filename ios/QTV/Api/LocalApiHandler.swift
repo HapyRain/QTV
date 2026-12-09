@@ -89,9 +89,11 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
 
     private func serveStaticAsset(path: String, url: URL, task: WKURLSchemeTask) {
         var rel = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        // 与 LocalHttpServer 保持一致：先剥 assets/ 再统一补 www/，避免读到 Bundle 根目录
         if rel.hasPrefix("assets/") {
             rel = String(rel.dropFirst("assets/".count))
-        } else if !rel.hasPrefix("www/") {
+        }
+        if !rel.hasPrefix("www/") {
             rel = rel.isEmpty ? "www/index.html" : "www/\(rel)"
         }
         if rel == "www" || rel == "www/" {
@@ -102,6 +104,11 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
             finishWithError(task, code: 404, message: "Bundle resource missing")
             return
         }
+        if rel.split(separator: "/").contains("..") {
+            finishWithError(task, code: 404, message: "Not found")
+            return
+        }
+        let basePath = bundleBase.standardizedFileURL.path
 
         let candidates = [
             rel,
@@ -112,7 +119,8 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
 
         var foundUrl: URL?
         for c in candidates {
-            let candidateUrl = bundleBase.appendingPathComponent(c)
+            let candidateUrl = bundleBase.appendingPathComponent(c).standardizedFileURL
+            guard candidateUrl.path.hasPrefix(basePath + "/") else { continue }
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: candidateUrl.path, isDirectory: &isDir), !isDir.boolValue {
                 foundUrl = candidateUrl
@@ -167,7 +175,7 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
 
         switch url.path {
         case "/api/status":
-            let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0"
+            let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
             let payload: [String: Any] = [
                 "passwordRequired": false,
                 "verified": true,
@@ -212,7 +220,7 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
             handleLiveProbe(url: url, bodyRaw: bodyRaw, stream: qBool("stream"), task: task)
 
         case "/api/proxy", "/api/live/stream":
-            handleProxy(url: url, targetUrl: qParam("url"), adFilter: qBool("adFilter"), task: task)
+            handleProxy(url: url, targetUrl: qParam("url"), adFilter: qBool("adFilter"), isLiveStream: url.path == "/api/live/stream", task: task)
 
         case "/api/douban", "/api/hot-list":
             handleDouban(url: url, qParam: qParam, task: task)
@@ -308,6 +316,9 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
         let fullscreenRaw = qParam("fullscreen")
         let brightnessRaw = qParam("brightness")
         let volumeRaw = qParam("volume")
+        if let lap = qParam("liveAllowPrivate") {
+            NetClient.liveAllowPrivate = (lap == "1" || lap.lowercased() == "true")
+        }
         DispatchQueue.main.async { [weak self] in
             if let p = pausedRaw {
                 self?.playerHost?.onPlaybackPaused(p == "1" || p.lowercased() == "true")
@@ -637,8 +648,19 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
             finishWithError(task, code: 400, message: "缺少 url 参数")
             return
         }
+        guard let parsed = URL(string: target),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            finishWithError(task, code: 400, message: "无效的 url")
+            return
+        }
+        let allowPrivate = NetClient.liveAllowPrivate
+        if NetClient.isBlockedProxyHost(parsed.host, allowPrivate: allowPrivate) {
+            finishWithError(task, code: 403, message: "不允许访问私有/保留网络地址")
+            return
+        }
         let format = qParam("format") ?? "json"
-        guard let (text, _) = NetClient.getText(target) else {
+        guard let (text, _) = NetClient.getText(target, followRedirectsManually: true, allowPrivate: allowPrivate) else {
             finishWithError(task, code: 502, message: "订阅地址请求失败")
             return
         }
@@ -688,8 +710,25 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
             finishWithError(task, code: 400, message: "缺少 url 参数")
             return
         }
+        guard let parsed = URL(string: target),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            finishWithError(task, code: 400, message: "无效的 url")
+            return
+        }
+        let allowPrivate = NetClient.liveAllowPrivate
+        if NetClient.isBlockedProxyHost(parsed.host, allowPrivate: allowPrivate) {
+            finishWithError(task, code: 403, message: "不允许访问私有/保留网络地址")
+            return
+        }
         let channelId = qParam("channel") ?? ""
-        guard let res = NetClient.getBytes(target, maxBytes: 32 * 1024 * 1024, deadlineMs: 15_000) else {
+        guard let res = NetClient.getBytes(
+            target,
+            maxBytes: 32 * 1024 * 1024,
+            deadlineMs: 15_000,
+            followRedirectsManually: true,
+            allowPrivate: allowPrivate
+        ) else {
             finishWithError(task, code: 502, message: "EPG 地址请求失败")
             return
         }
@@ -740,7 +779,20 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
         let t0 = Int64(Date().timeIntervalSince1970 * 1000)
         let isM3u8 = rawUrl.components(separatedBy: "?").first?.lowercased().hasSuffix(".m3u8") == true
         let level = isM3u8 ? "manifest" : "head"
-        if let res = NetClient.getBytes(rawUrl, maxBytes: 4096, deadlineMs: 4_000) {
+        let allowPrivate = NetClient.liveAllowPrivate
+        guard let parsed = URL(string: rawUrl),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              !NetClient.isBlockedProxyHost(parsed.host, allowPrivate: allowPrivate) else {
+            return ["url": rawUrl, "ok": false, "level": level, "error": "不允许访问私有/保留网络地址"]
+        }
+        if let res = NetClient.getBytes(
+            rawUrl,
+            maxBytes: 4096,
+            deadlineMs: 4_000,
+            followRedirectsManually: true,
+            allowPrivate: allowPrivate
+        ) {
             let ms = Int64(Date().timeIntervalSince1970 * 1000) - t0
             return ["url": rawUrl, "ok": true, "status": res.statusCode, "ms": ms, "level": level]
         } else {
@@ -751,12 +803,30 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
 
     // MARK: - /api/proxy & /api/live/stream
 
-    private func handleProxy(url: URL, targetUrl: String?, adFilter: Bool, task: WKURLSchemeTask) {
+    private func handleProxy(url: URL, targetUrl: String?, adFilter: Bool, isLiveStream: Bool, task: WKURLSchemeTask) {
         guard let target = targetUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty else {
             finishWithError(task, code: 400, message: "缺少 url")
             return
         }
-        guard let res = NetClient.getBytes(target, maxBytes: 32 * 1024 * 1024, deadlineMs: 20_000) else {
+        guard let parsed = URL(string: target),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            finishWithError(task, code: 400, message: "无效的 url")
+            return
+        }
+        // /api/proxy 始终严格拦截所有私有地址；仅 /api/live/stream 在用户显式开启「允许内网直播源」时放行局域网
+        let allowPrivate = isLiveStream && NetClient.liveAllowPrivate
+        if NetClient.isBlockedProxyHost(parsed.host, allowPrivate: allowPrivate) {
+            finishWithError(task, code: 403, message: "不允许访问私有/保留网络地址")
+            return
+        }
+        guard let res = NetClient.getBytes(
+            target,
+            maxBytes: 32 * 1024 * 1024,
+            deadlineMs: 20_000,
+            followRedirectsManually: true,
+            allowPrivate: allowPrivate
+        ) else {
             finishWithError(task, code: 502, message: "上游源请求失败")
             return
         }
@@ -766,7 +836,8 @@ final class LocalApiHandler: NSObject, WKURLSchemeHandler {
 
         if isM3u8 {
             let text = NetClient.decodeBytes(res.data, contentType: ct)
-            let rewritten = AdFilter.rewriteM3u8Playlist(text, baseUrl: res.finalUrl, adFilter: adFilter)
+            let proxyPath = isLiveStream ? "/api/live/stream" : "/api/proxy"
+            let rewritten = AdFilter.rewriteM3u8Playlist(text, baseUrl: res.finalUrl, adFilter: adFilter, proxyPath: proxyPath)
             let outData = Data(rewritten.utf8)
             let resp = makeHttpResponse(url: url, statusCode: 200, contentType: "application/vnd.apple.mpegurl; charset=utf-8", contentLength: outData.count)
             completeTask(task, response: resp, data: outData)

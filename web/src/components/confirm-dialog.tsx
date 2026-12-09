@@ -79,8 +79,8 @@ export function ConfirmDialog({
           <button
             ref={confirmRef}
             className={cn(
-              'btn text-sm text-white',
-              danger ? 'bg-danger hover:bg-danger-hover' : 'bg-accent hover:bg-accent-hover'
+              'btn text-sm',
+              danger ? 'text-white bg-danger hover:bg-danger-hover' : 'text-on-accent bg-accent hover:bg-accent-hover'
             )}
             onClick={onConfirm}
           >

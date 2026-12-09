@@ -1,15 +1,15 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Header } from '@/components/header';
+import { WatchProjector } from '@/components/holographic/watch-projector';
 import { SwitchSourceModal } from '@/components/switch-source';
 import { SkipMarkPanel } from '@/components/skip-mark-panel';
 import { EmptyState, LoadingState, Spinner } from '@/components/states';
 import { Icon } from '@/components/icon';
 import { enqueueDownload, requestShowDownloadManager } from '@/components/download-manager';
+import { consumeCinemaLaunchHandoff } from '@/lib/cinema-handoff';
 import { cn } from '@/lib/utils';
 import type { VideoInfo } from '@/lib/types';
 
@@ -97,24 +97,64 @@ export function DesktopWatch({
   detailLoading,
   detailError,
 }: DesktopWatchProps) {
-  const router = useRouter();
   const [switchOpen, setSwitchOpen] = useState(false);
+  const [theater, setTheater] = useState(false);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  // 若从搜索/选集页经「放映机光幕」衔接进入：开光显影期间延迟 play()（HLS 已提前拉流解首帧），680ms 落幕即刻秒播
+  const [revealing, setRevealing] = useState(() => Boolean(consumeCinemaLaunchHandoff()));
+  const watchStageRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!revealing) return;
+    const timer = window.setTimeout(() => setRevealing(false), 680);
+    return () => window.clearTimeout(timer);
+  }, [revealing]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target?.isContentEditable ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        return;
+      }
+      if (e.key === 't' || e.key === 'T') {
+        e.preventDefault();
+        setTheater((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   return (
-    <div className="desktop-main bg-page">
-      <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_340px]">
-        {/* 左：信息栏 + 16:9 播放器 + 快捷键提示 */}
-        <section className="flex flex-col min-w-0 min-h-0">
-          <header className="h-12 shrink-0 flex items-center gap-3 px-4 bg-surface/70 border-b border-line/60">
-            <button
-              type="button"
-              className="p-1.5 -ml-1 rounded-lg text-muted hover:text-content hover:bg-hover transition-colors"
-              onClick={() => (window.history.length > 1 ? router.back() : router.push('/'))}
-              aria-label="返回"
-            >
-              <Icon name="chevronLeft" className="w-5 h-5" />
-            </button>
-
+    <div className="desktop-main desktop-watch">
+      {/* 处于 z-[10] 中层：被 WatchProjector 的底层深空体积光 (z-[1]) 与前景斜掠柔光 (z-[25]/z-[30]) 前后夹住 */}
+      <div
+        ref={watchStageRef}
+        className={cn(
+          'desktop-watch-shell qtv-page-stage qtv-watch-stage-coupled relative z-[10] flex-1 min-h-0 p-4 pt-2',
+          revealing && 'qtv-watch-revealing'
+        )}
+      >
+        <div className={cn("desktop-watch-grid grid h-full min-h-0 transition-all duration-300", theater ? "grid-cols-[minmax(0,1fr)_0px] gap-0" : "grid-cols-[minmax(0,1fr)_356px] gap-4")}>
+          {/* 左：悬浮圆角影院框（顶部物理受光切边 + 控制条 + 16:9 播放器） */}
+          <section
+            className={cn(
+              'desktop-watch-panel qtv-watch-panel-lit relative flex flex-col min-w-0 min-h-0 overflow-hidden rounded-2xl border border-line/60 bg-surface-raised/60 shadow-2xl',
+              revealing && 'qtv-watch-panel-emerge',
+              isPlaying && !revealing && 'is-playing-dim'
+            )}
+          >
+            <header className="desktop-watch-header h-12 shrink-0 flex items-center gap-3 px-4 bg-surface/55 border-b border-line/50 backdrop-blur-xl">
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <h1 className="text-sm font-semibold text-content truncate">{title}</h1>
@@ -159,6 +199,14 @@ export function DesktopWatch({
               </button>
               <button
                 type="button"
+                className={cn('btn-ghost btn-sm !px-2.5 !py-1.5 text-xs', theater && 'bg-accent/15 text-accent')}
+                onClick={() => setTheater((v) => !v)}
+                title="影院宽屏模式 (T)"
+              >
+                {theater ? '退出宽屏' : '宽屏'}
+              </button>
+              <button
+                type="button"
                 className="btn-ghost btn-sm !px-2.5 !py-1.5 text-xs"
                 aria-label={cachedLocal ? '已缓存，打开缓存中心' : '缓存本集'}
                 onClick={() => {
@@ -181,21 +229,24 @@ export function DesktopWatch({
                 <Icon name="download" className="w-3.5 h-3.5" />
                 {cachedLocal ? '已缓存' : '缓存'}
               </button>
-              <Link
-                href="/"
-                className="p-1.5 rounded-lg text-muted hover:text-content hover:bg-hover transition-colors"
-                aria-label="回首页"
-                title="回首页"
-              >
-                <Icon name="home" className="w-4 h-4" />
-              </Link>
             </div>
           </header>
 
-          <div className="flex-1 min-h-0 bg-black flex items-center justify-center overflow-hidden">
-            <div className="relative w-full aspect-video max-h-full bg-black overflow-hidden">
+          <div className="desktop-watch-stage flex-1 min-h-0 desk-cinema-stage flex items-center justify-center overflow-hidden">
+            <div className="desktop-watch-player-frame relative w-full aspect-video max-h-full bg-black overflow-hidden">
               {player.url ? (
-                <PlayerShell {...player} />
+                <PlayerShell
+                  {...player}
+                  deferPlay={revealing}
+                  onPlayStateChange={(playing) => {
+                    setIsPlaying(playing);
+                    player.onPlayStateChange?.(playing);
+                  }}
+                  onFullscreenChange={(fs) => {
+                    setIsFullscreen(fs);
+                    player.onFullscreenChange?.(fs);
+                  }}
+                />
               ) : (
                 <div className="w-full h-full flex items-center justify-center">
                   {detailLoading ? (
@@ -209,19 +260,16 @@ export function DesktopWatch({
               )}
             </div>
           </div>
-
-          {/* 快捷键由 PlayerShell 内部的 document keydown 统一处理，这里只做提示，避免重复绑定 */}
-          <footer className="h-8 shrink-0 flex items-center justify-end gap-3 px-4 bg-surface/60 border-t border-line/60 text-[11px] text-faint">
-            <ShortcutHint keys="Space" label="播放/暂停" />
-            <ShortcutHint keys="←/→" label="快退快进 5s" />
-            <ShortcutHint keys="↑/↓" label="音量" />
-            <ShortcutHint keys="F" label="全屏" />
-            <ShortcutHint keys="Esc" label="退出全屏" />
-          </footer>
         </section>
 
-        {/* 右：acrylic 工作台（选集 / 片头片尾 / 简介） */}
-        <aside className="acrylic-modal border-l border-line/60 flex flex-col min-h-0">
+        {/* 右：悬浮毛玻璃工作台（选集 / 片头片尾 / 简介），随四套主题切换材质 */}
+        <aside
+          className={cn(
+            'desktop-watch-sidebar card flex flex-col min-h-0 overflow-hidden transition-all duration-300',
+            theater ? 'w-0 min-w-0 opacity-0 pointer-events-none border-0' : 'opacity-100',
+            revealing && 'qtv-watch-sidebar-emerge'
+          )}
+        >
           <div className="shrink-0 p-2.5 border-b border-line/60">
             <div className="flex p-1 rounded-xl bg-chip/70 border border-line/60" role="tablist" aria-label="播放工作台">
               <TabButton active={tab === 'episodes'} onClick={() => onTabChange('episodes')}>
@@ -352,6 +400,7 @@ export function DesktopWatch({
             )}
           </div>
         </aside>
+        </div>
       </div>
 
       {switchOpen && (
@@ -364,7 +413,14 @@ export function DesktopWatch({
         />
       )}
 
-      <Header />
+      <Header hideProjector />
+      <WatchProjector
+        mode="watch"
+        isPlaying={isPlaying}
+        fullscreen={isFullscreen}
+        entering={revealing}
+        stageRef={watchStageRef}
+      />
     </div>
   );
 }
@@ -391,14 +447,5 @@ function TabButton({
     >
       {children}
     </button>
-  );
-}
-
-function ShortcutHint({ keys, label }: { keys: string; label: string }) {
-  return (
-    <span className="flex items-center gap-1.5">
-      <span className="kbd-cap">{keys}</span>
-      {label}
-    </span>
   );
 }

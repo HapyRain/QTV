@@ -23,16 +23,19 @@ export function DesktopPage({
 }) {
   return (
     <div className="desktop-main">
-      <div className="desktop-scroll flex-1 min-h-0 desk-page">
-        <header className="desk-page-head">
-          <div className="min-w-0">
-            <div className="desk-kicker">{kicker}</div>
-            <h1>{title}</h1>
-            {description && <p>{description}</p>}
-          </div>
-          {actions && <div className="desk-page-actions">{actions}</div>}
-        </header>
-        {children}
+      {/* 滚动容器处于 z-[10] 中层，被 Q 放映机的底层光场 (z-[1]) 与前景柔光 (z-[25]) 立体夹住，并支持拖拽联动微缩 */}
+      <div className="desktop-scroll qtv-page-stage qtv-watch-stage-coupled relative z-[10] flex-1 min-h-0">
+        <div className="desk-page">
+          <header className="desk-page-head">
+            <div className="min-w-0">
+              <div className="desk-kicker"><span className="inline-block w-2 h-2 rounded-full bg-accent shadow-[0_0_10px_rgb(var(--c-accent)/0.8)]" />{kicker}</div>
+              <h1>{title}</h1>
+              {description && <p>{description}</p>}
+            </div>
+            {actions && <div className="desk-page-actions">{actions}</div>}
+          </header>
+          {children}
+        </div>
       </div>
     </div>
   );

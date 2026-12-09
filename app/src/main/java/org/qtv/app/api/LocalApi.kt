@@ -50,19 +50,20 @@ object LocalApi {
 
     /**
      * 后台任务池（搜索 / 画质 / 测活共用）。
-     * 之前每处都直接 `Thread { }.start()`：请求被中止或快速切页时线程数没有上界，
-     * 高频探测能把进程线程数顶到几百个。这里固定上限 + 有界队列，提交失败时
-     * 立即 finish 队列，前端拿到空结果而不是挂住。
+     * 注意 Java ThreadPoolExecutor 规则：队列未满前不会扩容超过 corePoolSize。
+     * 移动端搜索为绕过 WebView 缓冲采用单源独立请求，若 corePoolSize=2 会导致 20 个片源
+     * 退化成 2 线程串行排队（2 个死源就能堵死全部搜索）。这里设为 12 核心 + 允许核心空闲回收，
+     * 兼顾多源真并行与空闲 0 线程开销。
      */
     private val ioPool = java.util.concurrent.ThreadPoolExecutor(
-        2,
-        8,
+        12,
+        24,
         30L,
         java.util.concurrent.TimeUnit.SECONDS,
-        java.util.concurrent.ArrayBlockingQueue(32),
+        java.util.concurrent.ArrayBlockingQueue(64),
         { r -> Thread(r, "qtv-local-api").apply { isDaemon = true } },
-        java.util.concurrent.ThreadPoolExecutor.AbortPolicy(),
-    )
+        java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy(),
+    ).apply { allowCoreThreadTimeOut(true) }
 
     /** 提交后台任务；池已满/已关闭时立即收尾队列，让前端拿到结束信号而不是一直等 */
     private fun submit(queue: QueueInputStream, task: () -> Unit) {
@@ -89,6 +90,14 @@ object LocalApi {
     @Volatile
     var appContext: android.content.Context? = null
 
+    /**
+     * 是否允许直播接口（/api/live/stream、/api/live/probe、/api/live/epg）访问局域网自建 IPTV 地址。
+     * 默认关闭，由前端设置「允许内网直播源」经 /api/player-state?liveAllowPrivate=1|0 同步；
+     * 普通点播/图片代理 /api/proxy 始终严格拦截所有私有地址。
+     */
+    @Volatile
+    var liveAllowPrivate: Boolean = false
+
     fun handle(request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url ?: return null
         val path = uri.path ?: return null
@@ -103,7 +112,12 @@ object LocalApi {
                 path == "/api/detail" -> detail(uri)
                 path == "/api/player-state" -> playerState(uri)
                 path == "/api/local-file" -> localFile(uri, request.requestHeaders)
-                path == "/api/proxy" || path == "/api/live/stream" -> proxy(uri.getQueryParameter("url"), uri.getBooleanQuery("adFilter"))
+                path == "/api/proxy" || path == "/api/live/stream" -> proxy(
+                    uri.getQueryParameter("url"),
+                    uri.getBooleanQuery("adFilter"),
+                    request.requestHeaders,
+                    isLiveStream = path == "/api/live/stream",
+                )
                 path == "/api/quality" -> quality(
                     decodeBody(uri.getQueryParameter("__body"), uri.getQueryParameter("__bodyEnc") == "1"),
                     uri.getBooleanQuery("stream"),
@@ -423,6 +437,9 @@ object LocalApi {
                 val fs = f == "1" || f.equals("true", true)
                 android.os.Handler(android.os.Looper.getMainLooper()).post { host?.onFullscreenChanged(fs) }
             }
+            uri.getQueryParameter("liveAllowPrivate")?.let { lap ->
+                liveAllowPrivate = lap == "1" || lap.equals("true", true)
+            }
         } catch (_: Throwable) { /* 桥接失败不影响播放 */ }
         return json("""{"ok":true}""")
     }
@@ -595,8 +612,18 @@ object LocalApi {
     private fun livePlaylist(uri: android.net.Uri): WebResourceResponse {
         val target = uri.getQueryParameter("url")?.trim()
         if (target.isNullOrBlank()) return jsonErr("缺少 url 参数", 400)
+        val parsed = try { java.net.URI(target) } catch (_: Exception) { null }
+        if (parsed == null || (parsed.scheme?.lowercase() != "http" && parsed.scheme?.lowercase() != "https")) {
+            return jsonErr("无效的 url", 400)
+        }
+        if (isBlockedProxyHost(parsed.host, allowPrivate = liveAllowPrivate)) {
+            return jsonErr("不允许访问私有/保留网络地址", 403)
+        }
         val format = uri.getQueryParameter("format") ?: "json"
-        val (text, _) = NetClient.getText(target) ?: return jsonErr("订阅地址请求失败", 502)
+        // 逐跳校验：初始 host 已校验，重定向目标也必须重新过内网闸门（默认 getText 会自动跟跳）
+        val text = NetClient.getTextFollowing(target) { host ->
+            isBlockedProxyHost(host, allowPrivate = liveAllowPrivate)
+        } ?: return jsonErr("订阅地址请求失败", 502)
         val channels = M3uParser.parseM3u(text, target)
         val groups = channels.mapNotNull { it.group }.filter { it.isNotEmpty() }.distinct()
             .sortedWith(java.text.Collator.getInstance(java.util.Locale.SIMPLIFIED_CHINESE))
@@ -646,14 +673,42 @@ object LocalApi {
     }
 
     // —— /api/live/epg：XMLTV 节目单（gzip 自动识别，24h 窗口） ——
+    private data class EpgCacheEntry(val at: Long, val map: Map<String, List<EpgProgram>>)
+
+    /** 同一 EPG 地址 5 分钟内复用解析结果：XMLTV 动辄几十 MB，切台不应重复下载/正则扫描 */
+    private val epgCache = java.util.Collections.synchronizedMap(
+        object : java.util.LinkedHashMap<String, EpgCacheEntry>(8, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, EpgCacheEntry>?): Boolean = size > 4
+        }
+    )
+    private const val EPG_TTL_MS = 5 * 60 * 1000L
+
     private fun liveEpg(uri: android.net.Uri): WebResourceResponse {
         val target = uri.getQueryParameter("url")?.trim()
         if (target.isNullOrBlank()) return jsonErr("缺少 url 参数", 400)
+        val parsed = try { java.net.URI(target) } catch (_: Exception) { null }
+        if (parsed == null || (parsed.scheme?.lowercase() != "http" && parsed.scheme?.lowercase() != "https")) {
+            return jsonErr("无效的 url", 400)
+        }
+        if (isBlockedProxyHost(parsed.host, allowPrivate = liveAllowPrivate)) {
+            return jsonErr("不允许访问私有/保留网络地址", 403)
+        }
         val channelId = uri.getQueryParameter("channel") ?: ""
-        val bytes = NetClient.getBytes(target, maxBytes = 32 * 1024 * 1024, deadlineMs = 15_000)
-            ?: return jsonErr("EPG 地址请求失败", 502)
-        val text = XmltvParser.decodeMaybeGzip(bytes)
-        val all = XmltvParser.parseXmltv(text)
+        val force = uri.getQueryParameter("force") == "1"
+        val cached = if (force) null else epgCache[target]?.takeIf { System.currentTimeMillis() - it.at < EPG_TTL_MS }
+        val all = cached?.map ?: run {
+            // 逐跳校验：EPG 地址的 302 目标同样要过内网闸门
+            val bytes = NetClient.getBytesFollowing(
+                target,
+                maxBytes = 32 * 1024 * 1024,
+                deadlineMs = 15_000,
+            ) { host -> isBlockedProxyHost(host, allowPrivate = liveAllowPrivate) }
+                ?: return jsonErr("EPG 地址请求失败", 502)
+            val text = XmltvParser.decodeMaybeGzip(bytes)
+            val parsed = XmltvParser.parseXmltv(text)
+            epgCache[target] = EpgCacheEntry(System.currentTimeMillis(), parsed)
+            parsed
+        }
         val programs = all[channelId] ?: emptyList()
         val (current, next) = XmltvParser.currentAndNext(programs)
         fun pgJson(p: EpgProgram?): JSONObject? = p?.let {
@@ -682,7 +737,25 @@ object LocalApi {
             if (u.isNotEmpty()) urls.add(u)
         }
         if (!stream) {
-            val results = JSONArray().apply { urls.forEach { put(probeOne(it)) } }
+            // 用固定线程池并行测活，但**在调用线程按顺序收集**结果：
+            // org.json.JSONArray 不是线程安全的，parallelStream().forEach{ put } 会并发写导致
+            // 数据丢失/错位甚至越界崩溃；而且阻塞 I/O 不该占满全局 commonPool。
+            // futures 按 urls 顺序 get()，结果顺序与输入一致。
+            val results = JSONArray()
+            val futures = urls.map { u ->
+                try {
+                    probePool.submit(java.util.concurrent.Callable { probeOne(u) })
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            futures.forEach { f ->
+                try {
+                    f?.get()?.let { results.put(it) }
+                } catch (_: Throwable) {
+                    /* 单个探测失败不影响其他结果 */
+                }
+            }
             return json(JSONObject().put("results", results).toString())
         }
         val queue = QueueInputStream()
@@ -695,44 +768,118 @@ object LocalApi {
     private fun probeOne(url: String): JSONObject {
         val t0 = System.currentTimeMillis()
         val isM3u8 = url.substringBefore('?').lowercase().endsWith(".m3u8")
+        val level = if (isM3u8) "manifest" else "head"
+        val allowPrivate = liveAllowPrivate
+        // 测活同样要过 SSRF 闸门：仅当用户显式开启「允许内网直播源」时放行局域网 IPTV
+        val parsed = try { java.net.URI(url) } catch (_: Exception) { null }
+        val scheme = parsed?.scheme?.lowercase()
+        val host = parsed?.host
+        if (parsed == null || (scheme != "http" && scheme != "https") || host.isNullOrBlank() || isBlockedProxyHost(host, allowPrivate = allowPrivate)) {
+            return JSONObject().put("url", url).put("ok", false).put("level", level)
+                .put("error", "不允许访问私有/保留网络地址")
+        }
         return try {
-            val req = okhttp3.Request.Builder().url(url)
-                .header("User-Agent", NetClient.UA)
-                .header("Referer", NetClient.originOf(url))
-                .build()
-            val call = NetClient.client.newBuilder()
-                .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
-                .newCall(req)
-            call.execute().use { resp ->
-                val ms = System.currentTimeMillis() - t0
-                if (!resp.isSuccessful) {
-                    JSONObject().put("url", url).put("ok", false).put("status", resp.code)
-                        .put("ms", ms).put("level", if (isM3u8) "manifest" else "head")
-                        .put("error", "HTTP ${resp.code}")
-                } else {
-                    JSONObject().put("url", url).put("ok", true).put("status", resp.code)
-                        .put("ms", ms).put("level", if (isM3u8) "manifest" else "head")
+            val deadline = t0 + 4_000L
+            var currentUrl = url
+            var hops = 0
+            while (true) {
+                val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(300L)
+                val req = okhttp3.Request.Builder().url(currentUrl)
+                    .header("User-Agent", NetClient.UA)
+                    .header("Referer", NetClient.originOf(currentUrl))
+                    .build()
+                val probeClient = NetClient.client.newBuilder()
+                    .followRedirects(false)
+                    .connectTimeout(rem, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .readTimeout(rem, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .callTimeout(rem, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    .build()
+                probeClient.newCall(req).execute().use { resp ->
+                    if (resp.code in 300..399 && hops < 5) {
+                        val location = resp.header("Location")
+                        val next = if (!location.isNullOrBlank()) {
+                            try { java.net.URI(currentUrl).resolve(location).toString() } catch (_: Exception) { null }
+                        } else null
+                        val nextParsed = next?.let { try { java.net.URI(it) } catch (_: Exception) { null } }
+                        val nextScheme = nextParsed?.scheme?.lowercase()
+                        if (next == null || nextParsed == null || (nextScheme != "http" && nextScheme != "https") ||
+                            isBlockedProxyHost(nextParsed.host, allowPrivate = allowPrivate)) {
+                            return JSONObject().put("url", url).put("ok", false).put("level", level)
+                                .put("error", "不允许访问私有/保留网络地址")
+                        }
+                        currentUrl = next
+                        hops += 1
+                        if (System.currentTimeMillis() >= deadline) {
+                            return JSONObject().put("url", url).put("ok", false).put("timedOut", true)
+                                .put("level", level).put("error", "请求超时")
+                        }
+                    } else {
+                        val ms = System.currentTimeMillis() - t0
+                        return if (!resp.isSuccessful) {
+                            JSONObject().put("url", url).put("ok", false).put("status", resp.code)
+                                .put("ms", ms).put("level", level).put("error", "HTTP ${resp.code}")
+                        } else {
+                            JSONObject().put("url", url).put("ok", true).put("status", resp.code)
+                                .put("ms", ms).put("level", level)
+                        }
+                    }
                 }
             }
+            // while(true) 只会通过上面的 return 退出；这里补一个表达式让 try 的类型为 JSONObject
+            JSONObject().put("url", url).put("ok", false).put("level", level).put("error", "请求失败")
         } catch (e: java.net.SocketTimeoutException) {
             JSONObject().put("url", url).put("ok", false).put("timedOut", true)
-                .put("level", if (isM3u8) "manifest" else "head").put("error", "请求超时")
+                .put("level", level).put("error", "请求超时")
         } catch (e: Exception) {
             JSONObject().put("url", url).put("ok", false)
-                .put("level", if (isM3u8) "manifest" else "head")
+                .put("level", level)
                 .put("error", e.message ?: "请求失败")
         }
     }
-    // —— /api/proxy：封面 / m3u8 / 分片（防盗链 Referer + UA；前端 hls-loader 负责广告过滤） ——
-    private fun rewriteM3u8Playlist(content: String, baseUrl: String, adFilter: Boolean): String {
+    // —— /api/proxy & /api/live/stream：封面 / m3u8 / 分片（防盗链 Referer + UA） ——
+    /**
+     * 代理目标校验：防止恶意源把 App 变成内网/本机探测跳板。
+     * allowPrivate = true（仅直播接口且用户显式开启）时放行局域网 RFC1918/CGNAT/ULA，
+     * 但始终严格拦截回环（127.x / ::1 / localhost）、未指定地址（0.0.0.0 / ::）与链路本地/元数据（169.254.x / fe80::/10）。
+     */
+    private fun isBlockedProxyHost(rawHost: String?, allowPrivate: Boolean = false): Boolean {
+        val host = (rawHost ?: return true).trim().lowercase().removeSurrounding("[", "]")
+        if (host == "localhost" || host.endsWith(".localhost") || (!allowPrivate && host.endsWith(".local"))) return true
+        val addresses = try {
+            java.net.InetAddress.getAllByName(host)
+        } catch (_: Throwable) {
+            return true
+        }
+        if (addresses.isEmpty()) return true
+        return addresses.any { a ->
+            val b = a.address
+            val alwaysBlocked = a.isAnyLocalAddress || a.isLoopbackAddress || a.isLinkLocalAddress || a.isMulticastAddress ||
+                (b.size == 4 && ((b[0].toInt() and 0xff) == 0 || (b[0].toInt() and 0xff) == 127 ||
+                    ((b[0].toInt() and 0xff) == 169 && (b[1].toInt() and 0xff) == 254) || (b[0].toInt() and 0xff) >= 224))
+            if (alwaysBlocked) return@any true
+            if (allowPrivate) return@any false
+            a.isSiteLocalAddress ||
+                (b.size == 4 && (b[0].toInt() and 0xff == 100) && (b[1].toInt() and 0xff in 64..127)) ||
+                (b.size == 4 && (b[0].toInt() and 0xff) == 198 && (b[1].toInt() and 0xff in 18..19)) ||
+                (b.size == 16 && (b[0].toInt() and 0xfe) == 0xfc) ||
+                // NAT64 64:ff9b::/96，字节序列是 00 64 ff 9b
+                (b.size == 16 && (b[0].toInt() and 0xff) == 0x00 && (b[1].toInt() and 0xff) == 0x64 &&
+                    (b[2].toInt() and 0xff) == 0xff && (b[3].toInt() and 0xff) == 0x9b)
+        }
+    }
+
+    private fun rewriteM3u8Playlist(
+        content: String,
+        baseUrl: String,
+        adFilter: Boolean,
+        proxyPath: String = "/api/proxy",
+    ): String {
         val filtered = if (adFilter) org.qtv.app.player.hls.AdFilter.stripAdGroups(content) else content
         val baseUri = try { java.net.URI(baseUrl) } catch (_: Exception) { return filtered }
         fun wrapProxy(raw: String): String {
             val resolved = try { baseUri.resolve(raw.trim()).toString() } catch (_: Exception) { raw.trim() }
             if (!resolved.startsWith("http://", true) && !resolved.startsWith("https://", true)) return raw
-            return "/api/proxy?url=" + java.net.URLEncoder.encode(resolved, "UTF-8") + (if (adFilter) "&adFilter=1" else "")
+            return "$proxyPath?url=" + java.net.URLEncoder.encode(resolved, "UTF-8") + (if (adFilter) "&adFilter=1" else "")
         }
         val uriAttrRe = Regex("""URI="([^"]+)"""")
         return filtered.lineSequence().map { line ->
@@ -745,17 +892,66 @@ object LocalApi {
         }.joinToString("\n")
     }
 
-    private fun proxy(rawUrl: String?, adFilter: Boolean = false): WebResourceResponse {
+    private fun proxy(
+        rawUrl: String?,
+        adFilter: Boolean = false,
+        reqHeaders: Map<String, String>? = null,
+        isLiveStream: Boolean = false,
+    ): WebResourceResponse {
         if (rawUrl.isNullOrBlank()) return jsonErr("缺少 url", 400)
         val target = rawUrl
+        val parsed = try { java.net.URI(target) } catch (_: Exception) { null }
+        if (parsed == null || (parsed.scheme?.lowercase() != "http" && parsed.scheme?.lowercase() != "https")) {
+            return jsonErr("无效的 url", 400)
+        }
+        // /api/proxy 始终严格拦截所有私有地址；仅 /api/live/stream 在用户显式开启「允许内网直播源」时放行局域网
+        val allowPrivate = isLiveStream && liveAllowPrivate
+        if (isBlockedProxyHost(parsed.host, allowPrivate = allowPrivate)) {
+            return jsonErr("不允许访问私有/保留网络地址", 403)
+        }
         val referer = NetClient.originOf(target)
-        val req = okhttp3.Request.Builder()
-            .url(target)
-            .header("User-Agent", NetClient.UA)
-            .header("Referer", referer)
-            .header("Accept", "*/*")
-            .build()
-        val resp = NetClient.client.newCall(req).execute()
+        // Range 透传：代理 MP4 拖动依赖 206；不透传会让 <video> 无法 seek，FLV 直播也会被整段缓冲
+        val rangeHeader = reqHeaders?.entries?.firstOrNull { it.key.equals("Range", true) }?.value
+        // 整个重定向链共享总死线，不按跳累加
+        val redirectDeadline = System.currentTimeMillis() + 20_000L
+        fun callHop(url: String, ref: String): okhttp3.Response {
+            val rem = (redirectDeadline - System.currentTimeMillis()).coerceAtLeast(1_000L)
+            val hopClient = NetClient.client.newBuilder()
+                .followRedirects(false)
+                .connectTimeout(minOf(8_000L, rem), java.util.concurrent.TimeUnit.MILLISECONDS)
+                .readTimeout(minOf(10_000L, rem), java.util.concurrent.TimeUnit.MILLISECONDS)
+                .build()
+            return hopClient.newCall(
+                okhttp3.Request.Builder()
+                    .url(url)
+                    .header("User-Agent", NetClient.UA)
+                    .header("Referer", ref)
+                    .header("Accept", "*/*")
+                    .apply { if (!rangeHeader.isNullOrBlank()) header("Range", rangeHeader) }
+                    .build()
+            ).execute()
+        }
+        var currentUrl = target
+        var resp = callHop(currentUrl, referer)
+        var hops = 0
+        while (resp.code in 300..399 && hops < 5) {
+            val location = resp.header("Location")
+            resp.close()
+            if (System.currentTimeMillis() >= redirectDeadline) return jsonErr("上游重定向超时", 504)
+            if (location.isNullOrBlank()) return jsonErr("上游重定向缺少 Location", 502)
+            val next = try { java.net.URI(currentUrl).resolve(location).toString() } catch (_: Exception) { null }
+            if (next == null) return jsonErr("上游重定向地址无效", 502)
+            val nextParsed = try { java.net.URI(next) } catch (_: Exception) { null }
+            if (nextParsed == null || (nextParsed.scheme?.lowercase() != "http" && nextParsed.scheme?.lowercase() != "https")) {
+                return jsonErr("上游重定向地址无效", 502)
+            }
+            if (isBlockedProxyHost(nextParsed.host, allowPrivate = allowPrivate)) {
+                return jsonErr("不允许访问私有/保留网络地址", 403)
+            }
+            currentUrl = next
+            hops += 1
+            resp = callHop(currentUrl, NetClient.originOf(currentUrl))
+        }
         if (!resp.isSuccessful) {
             resp.close()
             return WebResourceResponse("text/plain", "utf-8", resp.code, "Upstream Error", corsHeaders(), ByteArrayInputStream(ByteArray(0)))
@@ -768,11 +964,19 @@ object LocalApi {
                 val bytes = r.body?.bytes() ?: ByteArray(0)
                 NetClient.decodeBytes(bytes, contentType)
             }
-            val rewritten = rewriteM3u8Playlist(text, finalUrl, adFilter)
+            val proxyPath = if (isLiveStream) "/api/live/stream" else "/api/proxy"
+            val rewritten = rewriteM3u8Playlist(text, finalUrl, adFilter, proxyPath = proxyPath)
             return WebResourceResponse("application/vnd.apple.mpegurl", "utf-8", 200, "OK", corsHeaders(), ByteArrayInputStream(rewritten.toByteArray()))
         }
+        val headers = linkedMapOf<String, String>()
+        resp.header("Content-Range")?.let { headers["Content-Range"] = it }
+        resp.header("Accept-Ranges")?.let { headers["Accept-Ranges"] = it }
+        resp.header("Content-Length")?.let { headers["Content-Length"] = it }
+        val status = if (resp.code == 206) 206 else 200
+        val reason = if (status == 206) "Partial Content" else "OK"
+        headers.putAll(corsHeaders())
         val stream = resp.body?.byteStream() ?: ByteArrayInputStream(ByteArray(0))
-        return WebResourceResponse(contentType, null, 200, "OK", corsHeaders(), WrappedStream(stream, resp))
+        return WebResourceResponse(contentType, null, status, reason, headers, WrappedStream(stream, resp))
     }
 
 

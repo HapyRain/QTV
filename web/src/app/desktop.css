@@ -1,70 +1,85 @@
 /*
- * 桌面端视觉定稿（对应 mockups 10 影院黑 / 11 象牙白）
- * - 深色：纯黑画布 + 白色主操作 + 细线分层；浅色：暖白纸感 + 白色卡片。
- * - 只作用于 html.qtv-desktop，移动端 token 完全不动。
- * - 组件的 Tailwind 语义色（bg-page/text-content…）由这里的 --c-* 覆写驱动。
+ * QTV Windows Desktop v2.0 — Spatial Cinema OS 桌面光学视觉系统
+ * - 只作用于 html.qtv-desktop，移动端 token 零污染；
+ * - 深色：黑曜石空间画布 + 环境光场漫反射 + 液态玻璃镜面高光；
+ * - 浅色：暖雪花石膏纸感 + 通透白玻璃层次。
  */
 html.qtv-desktop {
-  --c-page: 244 242 237;          /* #f4f2ed 暖白纸 */
+  --c-page: 245 243 238;
   --c-surface: 255 255 255;
   --c-surface-raised: 255 255 255;
   --c-card: 255 255 255;
-  --c-chip: 236 233 226;
-  --c-hover: 231 227 219;
-  --c-line: 224 219 210;
-  --c-content: 22 24 29;
-  --c-muted: 92 98 112;
-  --c-faint: 141 146 156;
-  --c-accent: 10 132 255;
-  --c-accent-hover: 6 110 220;
+  --c-chip: 235 232 225;
+  --c-hover: 228 224 216;
+  --c-line: 218 213 204;
+  --c-content: 18 21 28;
+  --c-muted: 84 91 106;
+  --c-faint: 134 140 152;
+  --c-accent: 0 113 227;
+  --c-accent-hover: 0 96 196;
   --c-on-accent: 255 255 255;
-  --c-rating: 185 138 60;
+  --c-rating: 186 132 42;
   --titlebar-h: 52px;
-  --sidebar-w: 232px;
-  --desk-radius: 14px;
+  --sidebar-w: 228px;
+  --desk-radius: 16px;
   --desk-spring: cubic-bezier(0.22, 1.12, 0.32, 1);
   color-scheme: light;
 }
 
 html.qtv-desktop.dark {
-  --c-page: 0 0 0;                /* 纯黑影院 */
-  --c-surface: 16 16 18;
-  --c-surface-raised: 21 21 24;
-  --c-card: 18 18 20;
-  --c-chip: 30 30 34;
-  --c-hover: 40 40 45;
-  --c-line: 45 45 50;
-  --c-content: 244 247 251;
-  --c-muted: 154 163 173;
-  --c-faint: 108 113 122;
-  --c-accent: 96 176 255;
-  --c-accent-hover: 140 200 255;
-  --c-on-accent: 5 16 28;
-  --c-rating: 232 195 126;
-  --shadow-1: 0 2px 8px rgb(0 0 0 / 0.5);
-  --shadow-2: 0 18px 44px -22px rgb(0 0 0 / 0.8);
+  --c-page: 5 7 12;
+  --c-surface: 14 17 24;
+  --c-surface-raised: 20 24 34;
+  --c-card: 16 19 27;
+  --c-chip: 26 31 43;
+  --c-hover: 36 42 57;
+  --c-line: 44 52 70;
+  --c-content: 244 247 252;
+  --c-muted: 156 167 184;
+  --c-faint: 104 114 132;
+  --c-accent: 96 184 255;
+  --c-accent-hover: 144 212 255;
+  --c-on-accent: 4 16 28;
+  --c-rating: 242 200 116;
+  --shadow-1: 0 2px 10px rgb(0 0 0 / 0.55);
+  --shadow-2: 0 24px 64px -20px rgb(0 0 0 / 0.88);
   color-scheme: dark;
 }
 
 html.qtv-desktop.dark body {
-  background: #000;
+  background-color: #05070c;
+  background-image:
+    radial-gradient(64% 46% at 24% -6%, rgb(56 189 248 / 0.11), transparent 62%),
+    radial-gradient(54% 42% at 88% 8%, rgb(99 102 241 / 0.09), transparent 58%);
 }
 
-/* ---------- 标题栏与侧栏 ---------- */
+/* ---------- 标题栏与液态玻璃侧栏 ---------- */
 html.qtv-desktop .desktop-titlebar {
-  background: rgb(var(--c-page) / 0.92);
-  border-bottom: 1px solid rgb(var(--c-line) / 0.7);
-  backdrop-filter: blur(24px) saturate(1.2);
-  -webkit-backdrop-filter: blur(24px) saturate(1.2);
+  background: rgb(var(--c-page) / 0.78);
+  border-bottom: 1px solid rgb(var(--c-line) / 0.55);
+  backdrop-filter: blur(32px) saturate(1.85);
+  -webkit-backdrop-filter: blur(32px) saturate(1.85);
+  box-shadow: inset 0 -1px 0 rgb(255 255 255 / 0.04);
+}
+
+/* 禅意首页：标题栏只保留拖拽区与窗口控制，去掉旧版工具栏的底色与分割线 */
+html.qtv-desktop .desktop-titlebar.qtv-titlebar-zen {
+  background: transparent;
+  border-bottom-color: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
 }
 
 html.qtv-desktop .desktop-sidebar {
-  background: rgb(var(--c-page));
-  border-right: 1px solid rgb(var(--c-line) / 0.7);
+  background: rgb(var(--c-surface) / 0.62);
+  border-right: 1px solid rgb(var(--c-line) / 0.55);
+  backdrop-filter: blur(28px) saturate(1.7);
+  -webkit-backdrop-filter: blur(28px) saturate(1.7);
   padding: 0;
 }
 
-html.qtv-desktop .deskop-rail-label {
+html.qtv-desktop .desktop-rail-label {
   padding: 0 12px 8px;
   font-size: 9.5px;
   letter-spacing: 0.24em;
@@ -73,46 +88,57 @@ html.qtv-desktop .deskop-rail-label {
 }
 
 html.qtv-desktop .desk-nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 11px;
   height: 40px;
-  padding: 0 12px;
-  border-radius: 11px;
+  padding: 0 13px;
+  border-radius: 12px;
   color: rgb(var(--c-muted));
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   transition:
     background var(--dur-1) var(--ease-spring),
     color var(--dur-1) var(--ease-spring),
+    box-shadow var(--dur-1) ease,
     transform var(--dur-1) var(--ease-spring);
 }
 
 html.qtv-desktop .desk-nav-item:hover {
   color: rgb(var(--c-content));
-  background: rgb(var(--c-hover) / 0.7);
+  background: rgb(var(--c-hover) / 0.65);
 }
 
 html.qtv-desktop .desk-nav-item-active {
   color: rgb(var(--c-content));
-  background: rgb(var(--c-chip));
+  background: rgb(var(--c-accent) / 0.14);
   font-weight: 600;
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.12), inset 0 0 0 1px rgb(var(--c-accent) / 0.25);
 }
 
-html.qtv-desktop.dark .desk-nav-item-active {
-  background: rgb(255 255 255 / 0.1);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1);
+html.qtv-desktop .desk-nav-item-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 999px;
+  background: rgb(var(--c-accent));
+  box-shadow: 0 0 12px rgb(var(--c-accent) / 0.75);
 }
 
 html.qtv-desktop .desk-mycard {
-  border: 1px solid rgb(var(--c-line) / 0.7);
-  border-radius: 14px;
-  padding: 12px 13px;
-  background: rgb(var(--c-surface));
+  border: 1px solid rgb(var(--c-line) / 0.65);
+  border-radius: 16px;
+  padding: 13px 14px;
+  background: rgb(var(--c-surface) / 0.85);
+  box-shadow: var(--specular-rim);
 }
 
 html.qtv-desktop.dark .desk-mycard {
-  background: rgb(255 255 255 / 0.04);
+  background: linear-gradient(160deg, rgb(255 255 255 / 0.055), rgb(255 255 255 / 0.02));
   border-color: rgb(255 255 255 / 0.1);
 }
 
@@ -121,22 +147,26 @@ html.qtv-desktop .desk-mycard-btn {
   width: 100%;
   margin-top: 10px;
   padding: 7px 0;
-  border-radius: 9px;
-  border: 1px solid rgb(var(--c-line) / 0.9);
+  border-radius: 10px;
+  border: 1px solid rgb(var(--c-line) / 0.85);
   text-align: center;
   font-size: 11.5px;
+  font-weight: 600;
   color: rgb(var(--c-content));
-  transition: background var(--dur-1) var(--ease-spring);
+  transition: background var(--dur-1) var(--ease-spring), border-color var(--dur-1) ease;
 }
 
 html.qtv-desktop .desk-mycard-btn:hover {
-  background: rgb(var(--c-hover) / 0.8);
+  background: rgb(var(--c-accent) / 0.14);
+  border-color: rgb(var(--c-accent) / 0.45);
 }
 
 /* ---------- 整页容器 ---------- */
 html.qtv-desktop .desk-page {
+  width: 100%;
+  max-width: 1600px;
+  margin-inline: auto;
   padding: 26px 40px 56px;
-  max-width: 1280px;
 }
 
 html.qtv-desktop .desk-page-head {
@@ -148,9 +178,13 @@ html.qtv-desktop .desk-page-head {
 }
 
 html.qtv-desktop .desk-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 10px;
-  letter-spacing: 0.26em;
-  color: rgb(var(--c-faint));
+  font-weight: 700;
+  letter-spacing: 0.24em;
+  color: rgb(var(--c-accent));
   text-transform: uppercase;
 }
 
@@ -179,10 +213,10 @@ html.qtv-desktop .desk-page-actions {
 html.qtv-desktop .desk-card {
   position: relative;
   z-index: 0;
-  border: 1px solid rgb(var(--c-line) / 0.8);
+  border: 1px solid rgb(var(--c-line) / 0.7);
   border-radius: var(--desk-radius);
-  background: rgb(var(--c-card));
-  /* 不能 overflow:hidden：下拉面板是卡片内的 absolute 浮层，会被裁掉并压到下一张卡下面 */
+  background: rgb(var(--c-card) / 0.86);
+  box-shadow: var(--specular-rim);
   overflow: visible;
 }
 
@@ -192,7 +226,7 @@ html.qtv-desktop .desk-card:has([role='listbox']) {
 }
 
 html.qtv-desktop.dark .desk-card {
-  background: rgb(255 255 255 / 0.035);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.02));
   border-color: rgb(255 255 255 / 0.09);
 }
 
@@ -215,7 +249,7 @@ html.qtv-desktop .desk-row {
   justify-content: space-between;
   gap: 20px;
   padding: 14px 20px;
-  border-bottom: 1px solid rgb(var(--c-line) / 0.7);
+  border-bottom: 1px solid rgb(var(--c-line) / 0.6);
 }
 
 html.qtv-desktop.dark .desk-row {
@@ -279,22 +313,26 @@ html.qtv-desktop .desk-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 14px;
+  height: 34px;
+  padding: 0 16px;
   border-radius: 999px;
-  border: 1px solid rgb(var(--c-line) / 1);
-  background: transparent;
+  border: 1px solid rgb(var(--c-line) / 0.9);
+  background: rgb(var(--c-surface) / 0.35);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   color: rgb(var(--c-content));
-  font-size: 11.5px;
+  font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
   transition:
     background var(--dur-1) var(--ease-spring),
     border-color var(--dur-1) var(--ease-spring),
+    box-shadow var(--dur-1) ease,
     transform var(--dur-1) var(--ease-spring);
 }
 
 html.qtv-desktop .desk-btn:hover {
-  background: rgb(var(--c-hover) / 0.7);
+  background: rgb(var(--c-hover) / 0.8);
   transform: translateY(-1px);
 }
 
@@ -302,11 +340,13 @@ html.qtv-desktop .desk-btn-primary {
   background: rgb(var(--c-accent));
   border-color: transparent;
   color: rgb(var(--c-on-accent));
-  font-weight: 600;
+  font-weight: 700;
+  box-shadow: var(--glow-accent), inset 0 1px 0 rgb(255 255 255 / 0.4);
 }
 
 html.qtv-desktop .desk-btn-primary:hover {
   background: rgb(var(--c-accent-hover));
+  box-shadow: 0 12px 34px -4px rgb(var(--c-accent) / 0.55), inset 0 1px 0 rgb(255 255 255 / 0.45);
 }
 
 html.qtv-desktop .desk-btn-danger {
@@ -317,7 +357,8 @@ html.qtv-desktop .desk-seg {
   display: inline-flex;
   padding: 3px;
   border-radius: 999px;
-  background: rgb(var(--c-chip));
+  background: rgb(var(--c-chip) / 0.85);
+  border: 1px solid rgb(var(--c-line) / 0.55);
   gap: 2px;
 }
 
@@ -334,7 +375,7 @@ html.qtv-desktop .desk-seg-on {
   background: rgb(var(--c-surface));
   color: rgb(var(--c-content));
   font-weight: 600;
-  box-shadow: 0 1px 4px rgb(0 0 0 / 0.12);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.16);
 }
 
 /* ---------- 页签 / 统计 / 设置 ---------- */
@@ -373,14 +414,15 @@ html.qtv-desktop .desk-stats {
 }
 
 html.qtv-desktop .desk-stat {
-  border: 1px solid rgb(var(--c-line) / 0.8);
+  border: 1px solid rgb(var(--c-line) / 0.7);
   border-radius: var(--desk-radius);
-  background: rgb(var(--c-card));
+  background: rgb(var(--c-card) / 0.86);
   padding: 16px 18px;
+  box-shadow: var(--specular-rim);
 }
 
 html.qtv-desktop.dark .desk-stat {
-  background: rgb(255 255 255 / 0.035);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.045), rgb(255 255 255 / 0.02));
   border-color: rgb(255 255 255 / 0.09);
 }
 
@@ -435,7 +477,7 @@ html.qtv-desktop .desk-field {
   justify-content: space-between;
   gap: 24px;
   padding: 14px 0;
-  border-top: 1px solid rgb(var(--c-line) / 0.7);
+  border-top: 1px solid rgb(var(--c-line) / 0.6);
 }
 
 html.qtv-desktop .desk-field:first-of-type {
@@ -465,13 +507,13 @@ html.qtv-desktop .desk-empty {
 
 /* ---------- 通用动效 ---------- */
 html.qtv-desktop .desk-page {
-  animation: deskPageIn 0.5s var(--ease-spring) both;
+  animation: deskPageIn 0.45s var(--ease-spring) both;
 }
 
 @keyframes deskPageIn {
   from {
-    opacity: 0.78;
-    transform: translateY(10px);
+    opacity: 0.8;
+    transform: translateY(8px);
   }
   to {
     opacity: 1;
@@ -484,20 +526,48 @@ html.qtv-desktop .desk-page {
     animation: none;
   }
   html.qtv-desktop .desk-nav-item,
-  html.qtv-desktop .desk-btn {
-    transition-duration: 0.01ms;
+  html.qtv-desktop .desk-btn,
+  .spatial-card {
+    transition-duration: 0.01ms !important;
   }
 }
 
-/* ---------- 首页 hero ---------- */
+/* ---------- 次世代影院 Hero 舞台（带环境光晕外溢） ---------- */
+html.qtv-desktop .desk-hero-stage {
+  position: relative;
+  margin: 0 0 30px;
+  isolation: isolate;
+}
+
+html.qtv-desktop .desk-hero-aura {
+  position: absolute;
+  inset: 18px 28px -22px;
+  z-index: -1;
+  border-radius: 32px;
+  overflow: hidden;
+  filter: blur(52px) saturate(1.85);
+  opacity: 0.42;
+  pointer-events: none;
+  transform: translateZ(0);
+}
+
+html.qtv-desktop:not(.dark) .desk-hero-aura {
+  opacity: 0.2;
+}
+
 html.qtv-desktop .desk-hero {
   position: relative;
-  height: 360px;
-  margin: 0 0 26px;
-  border-radius: 18px;
+  height: 396px;
+  border-radius: 22px;
   overflow: hidden;
-  border: 1px solid rgb(var(--c-line) / 0.8);
+  border: 1px solid rgb(255 255 255 / 0.14);
+  box-shadow: var(--shadow-2), inset 0 1px 0 rgb(255 255 255 / 0.2);
   isolation: isolate;
+}
+
+html.qtv-desktop:not(.dark) .desk-hero {
+  border-color: rgb(var(--c-line) / 0.85);
+  box-shadow: var(--shadow-2);
 }
 
 html.qtv-desktop .desk-hero-img {
@@ -506,8 +576,14 @@ html.qtv-desktop .desk-hero-img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  filter: saturate(1.06) brightness(0.85);
+  filter: saturate(1.12) brightness(0.84) contrast(1.04);
+  transform: scale(1.03);
+  transition: transform 0.9s var(--ease-spring), opacity 0.45s ease;
   z-index: 0;
+}
+
+html.qtv-desktop .desk-hero:hover .desk-hero-img {
+  transform: scale(1.06);
 }
 
 html.qtv-desktop .desk-hero-scrim {
@@ -515,14 +591,14 @@ html.qtv-desktop .desk-hero-scrim {
   inset: 0;
   z-index: 1;
   background:
-    linear-gradient(90deg, rgb(0 0 0 / 0.86) 0%, rgb(0 0 0 / 0.42) 46%, rgb(0 0 0 / 0.05) 74%, rgb(0 0 0 / 0.3) 100%),
-    linear-gradient(0deg, #000 2%, transparent 56%);
+    linear-gradient(92deg, rgb(5 7 12 / 0.92) 0%, rgb(5 7 12 / 0.56) 44%, rgb(5 7 12 / 0.08) 76%, rgb(5 7 12 / 0.36) 100%),
+    linear-gradient(0deg, rgb(5 7 12 / 0.94) 0%, rgb(5 7 12 / 0.28) 42%, transparent 70%);
 }
 
 html.qtv-desktop:not(.dark) .desk-hero-scrim {
   background:
-    linear-gradient(90deg, rgb(244 242 237 / 0.97) 0%, rgb(244 242 237 / 0.82) 38%, rgb(244 242 237 / 0.16) 70%, rgb(244 242 237 / 0.42) 100%),
-    linear-gradient(0deg, #f4f2ed 2%, transparent 56%);
+    linear-gradient(92deg, rgb(245 243 238 / 0.97) 0%, rgb(245 243 238 / 0.82) 38%, rgb(245 243 238 / 0.16) 72%, rgb(245 243 238 / 0.42) 100%),
+    linear-gradient(0deg, #f5f3ee 2%, transparent 56%);
 }
 
 html.qtv-desktop .desk-hero-in {
@@ -532,29 +608,32 @@ html.qtv-desktop .desk-hero-in {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 34px 40px;
+  gap: 10px;
+  padding: 36px 44px;
+  max-width: 680px;
 }
 
 html.qtv-desktop .desk-hero-in h2 {
-  margin: 6px 0 0;
-  font-size: 44px;
-  line-height: 1.02;
-  font-weight: 700;
-  letter-spacing: -0.03em;
+  margin: 4px 0 0;
+  font-size: clamp(34px, 3.6vw, 52px);
+  line-height: 1.04;
+  font-weight: 800;
+  letter-spacing: -0.035em;
   color: #fff;
+  text-shadow: 0 4px 24px rgb(0 0 0 / 0.45);
 }
 
 html.qtv-desktop:not(.dark) .desk-hero-in h2 {
-  color: #121418;
+  color: #12151c;
+  text-shadow: none;
 }
 
 html.qtv-desktop .desk-hero-meta {
   display: flex;
   align-items: center;
-  gap: 12px;
-  font-size: 12px;
-  color: rgb(255 255 255 / 0.66);
+  gap: 10px;
+  font-size: 12.5px;
+  color: rgb(255 255 255 / 0.78);
 }
 
 html.qtv-desktop:not(.dark) .desk-hero-meta {
@@ -562,22 +641,85 @@ html.qtv-desktop:not(.dark) .desk-hero-meta {
 }
 
 html.qtv-desktop .desk-hero-meta b {
-  color: rgb(var(--c-accent));
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgb(242 200 116 / 0.18);
+  border: 1px solid rgb(242 200 116 / 0.35);
+  color: rgb(var(--c-rating));
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 html.qtv-desktop .desk-hero-actions {
   display: flex;
+  align-items: center;
   gap: 10px;
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 html.qtv-desktop .desk-hero .desk-btn {
-  border-color: rgb(255 255 255 / 0.28);
+  height: 38px;
+  padding: 0 20px;
+  font-size: 12.5px;
+  border-color: rgb(255 255 255 / 0.24);
+  background: rgb(255 255 255 / 0.1);
   color: #fff;
 }
 
+html.qtv-desktop .desk-hero .desk-btn:hover {
+  background: rgb(255 255 255 / 0.18);
+  border-color: rgb(255 255 255 / 0.4);
+}
+
+html.qtv-desktop .desk-hero .desk-btn-primary {
+  background: rgb(var(--c-accent));
+  border-color: transparent;
+  color: rgb(var(--c-on-accent));
+}
+
 html.qtv-desktop:not(.dark) .desk-hero .desk-btn {
-  border-color: rgb(22 24 29 / 0.18);
-  color: #16181d;
+  border-color: rgb(18 21 28 / 0.16);
+  background: rgb(255 255 255 / 0.72);
+  color: #12151c;
+}
+
+html.qtv-desktop:not(.dark) .desk-hero .desk-btn-primary {
+  background: rgb(var(--c-accent));
+  border-color: transparent;
+  color: #fff;
+}
+
+html.qtv-desktop .desk-hero-dots {
+  position: absolute;
+  right: 32px;
+  bottom: 34px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+html.qtv-desktop .desk-hero-dot {
+  height: 6px;
+  width: 6px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.35);
+  transition: width 260ms var(--ease-spring), background-color 200ms ease;
+}
+
+html.qtv-desktop .desk-hero-dot-active {
+  width: 24px;
+  background: rgb(var(--c-accent));
+  box-shadow: 0 0 12px rgb(var(--c-accent) / 0.75);
+}
+
+/* 影院舞台环境背光（点播/直播播放区） */
+html.qtv-desktop .desk-cinema-stage {
+  position: relative;
+  background:
+    radial-gradient(68% 58% at 50% 48%, rgb(var(--c-accent) / 0.11), transparent 72%),
+    #030408;
 }

@@ -17,10 +17,14 @@ const state = vi.hoisted(() => ({
   cache: new Map<string, { value: unknown; expiresAt: number }>(),
 }));
 
-vi.mock('@/lib/api-guard', () => ({
-  // 接口鉴权在本测试范围内不关心，假装放行
-  guardRequest: vi.fn(() => null),
-}));
+vi.mock('@/lib/api-guard', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api-guard')>();
+  return {
+    ...actual,
+    // 接口鉴权在本测试范围内不关心，假装放行
+    guardRequest: vi.fn(() => null),
+  };
+});
 
 vi.mock('@/lib/fetch-utils', () => ({
   getCache: <T,>(key: string): T | undefined => {

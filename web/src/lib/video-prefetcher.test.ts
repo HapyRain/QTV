@@ -133,6 +133,23 @@ describe('VideoPrefetcher.ensure 幂等', () => {
     release();
   });
 
+  it('默认串行预取：同一时刻最多一个分片请求，给前台播放留出连接', async () => {
+    // 预取与 hls.js 共用同一 origin 的连接池（Chromium 仅 6 条）。并发过高会把
+    // 起播/seek 的分片排到队尾，首字节超时 → 表现为卡 10 秒。
+    const { segUrls, release } = makePrefetcher({ holdSegments: true });
+    const pf = new VideoPrefetcher();
+
+    ensureAt(pf, 0);
+    await vi.waitFor(() => expect(pf.getStats().state).toBe('running'));
+
+    // 所有分片请求都被 hold 住：串行模式下只会有一个在途请求
+    await new Promise((r) => setTimeout(r, 50));
+    expect(segUrls).toHaveLength(1);
+
+    pf.stop();
+    release();
+  });
+
   it('running 状态的前向余量按最新播放头判定，不按建窗时的旧值', async () => {
     const { m3u8Fetches, release } = makePrefetcher({ holdSegments: true });
     const pf = new VideoPrefetcher();

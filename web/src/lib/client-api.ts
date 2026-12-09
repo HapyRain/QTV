@@ -72,18 +72,24 @@ async function consumeNdjson<T>(res: Response, onEvent: (event: T) => void): Pro
       // 坏行跳过，不影响其余结果
     }
   };
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let idx: number;
-    while ((idx = buffer.indexOf('\n')) >= 0) {
-      consume(buffer.slice(0, idx));
-      buffer = buffer.slice(idx + 1);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buffer.indexOf('\n')) >= 0) {
+        consume(buffer.slice(0, idx));
+        buffer = buffer.slice(idx + 1);
+      }
     }
+    buffer += decoder.decode();
+    consume(buffer);
+  } finally {
+    // 提前退出（abort / 抛错 / 看门狗）时必须释放流，否则连接与锁一直挂着
+    try { await reader.cancel(); } catch { /* ignore */ }
+    try { reader.releaseLock(); } catch { /* ignore */ }
   }
-  buffer += decoder.decode();
-  consume(buffer);
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -180,6 +186,8 @@ export const api = {
             });
             for (const result of res.results ?? []) onResult(result);
           } catch (err) {
+            // abort 是用户取消，不能当成探测失败（否则会把正常片源记为不健康）
+            if (err instanceof DOMException && err.name === 'AbortError') return;
             onResult({
               sourceKey: item.source.key,
               vodId: item.id,
@@ -351,9 +359,12 @@ export interface SearchFailure {
   timedOut?: boolean;
 }
 
+/** 原生壳单源客户端兜底死线：略高于原生 6s 硬超时，防止异常 DNS/WebView 挂起拖死整次搜索 */
+const PER_SOURCE_TIMEOUT_MS = 7_500;
+
 /**
  * 原生壳专用：每个源单独请求 /api/search，单源结算即回调。
- * 需要绕过 WebView 对拦截响应的整段缓冲，代价是源多时请求数变多。
+ * 需要绕过 WebView 对拦截响应的整段缓冲，配合每源硬超时避免单个死源拖住整次搜索。
  */
 async function searchPerSource(
   wd: string,
@@ -364,12 +375,24 @@ async function searchPerSource(
 ): Promise<SearchResponse> {
   const outcomes = await Promise.all(
     sources.map(async (source) => {
+      const ctrl = new AbortController();
+      let sourceTimedOut = false;
+      const forwardAbort = () => ctrl.abort();
+      if (signal) {
+        if (signal.aborted) ctrl.abort();
+        else signal.addEventListener('abort', forwardAbort, { once: true });
+      }
+      const timer = setTimeout(() => {
+        sourceTimedOut = true;
+        ctrl.abort();
+      }, PER_SOURCE_TIMEOUT_MS);
+
       try {
         const res = await request<SearchResponse>('/api/search', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ wd, sources: [source], filterAdult }),
-          signal,
+          signal: ctrl.signal,
         });
         const failure = res.failures?.find((f) => f.sourceKey === source.key);
         const outcome: SourceSearchOutcome = failure
@@ -378,14 +401,24 @@ async function searchPerSource(
         onSource(outcome);
         return outcome;
       } catch (err) {
-        const outcome: SourceSearchOutcome = {
-          sourceKey: source.key,
-          ok: false,
-          list: [],
-          error: err instanceof Error ? err.message : '请求失败',
-        };
+        // 用户取消搜索/切词时 abort 不是「片源失败」：回传 ok:false 会被记进健康度，
+        // 连续两次取消就足以把正常片源自动停用。
+        if (!sourceTimedOut && (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError'))) {
+          throw err;
+        }
+        const outcome: SourceSearchOutcome = sourceTimedOut
+          ? { sourceKey: source.key, ok: false, list: [], error: '响应超时', timedOut: true }
+          : {
+              sourceKey: source.key,
+              ok: false,
+              list: [],
+              error: err instanceof Error ? err.message : '请求失败',
+            };
         onSource(outcome);
         return outcome;
+      } finally {
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', forwardAbort);
       }
     })
   );
@@ -405,35 +438,68 @@ async function searchStream(
   onSource: (outcome: SourceSearchOutcome) => void,
   signal?: AbortSignal
 ): Promise<SearchResponse> {
-  const res = await fetch('/api/search?stream=1', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ wd, sources, filterAdult }),
-    signal,
-  });
+  // 本请求自己的控制器：看门狗触发时需要主动打断 reader，否则流会一直挂着、
+  // 连接与锁都不释放。外部 signal 取消时同步转发。
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', forwardAbort, { once: true });
+  }
+  // done 事件缺失 / 看门狗超时 / 流被截断时，用已收到的逐源结果聚合出返回值，
+  // 不能只靠流式回调（调用方拿到的函数返回值会是空的）。
+  let final: SearchResponse = { list: [], failures: [] };
+  const collected: SourceSearchOutcome[] = [];
+  let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const res = await fetch('/api/search?stream=1', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ wd, sources, filterAdult }),
+      signal: controller.signal,
+    });
     throwForAuthStatus(res);
     if (!res.ok || !res.body) throw new ApiError(`请求失败 (${res.status})`, res.status);
 
-    // done 事件缺失（流被截断）时退化为空结果，不让整次搜索报错
-    let final: SearchResponse = { list: [], failures: [] };
-    // 看门狗：流一旦卡死（后端异常/网络半开），45s 后以「已收到的部分」落定，
-    // 绝不允许「检索中」永远转下去；正常情况下 done+EOF 远早于此，看门狗不生效。
-    let watchdogTimer: ReturnType<typeof setTimeout> | undefined;
+    // 看门狗：流一旦卡死（后端异常/网络半开），16s 后主动 abort 掉 reader，
+    // 以「已收到的部分源结果」落定，绝不允许「检索中」永远转下去。
+    let timedOut = false;
     const watchdog = new Promise<void>((resolve) => {
-      watchdogTimer = setTimeout(() => resolve(), 45_000);
+      watchdogTimer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        resolve();
+      }, 16_000);
     });
     await Promise.race([
       consumeNdjson<SearchStreamEvent>(res, (event) => {
         if (event.type === 'source') {
+          collected.push(event);
           onSource(event);
         } else if (event.type === 'done') {
           final = { list: event.list, failures: event.failures };
         }
+      }).catch((err) => {
+        // 看门狗触发的 abort 属于预期终止，吞掉；用户主动取消/真实错误继续抛
+        if (!timedOut) throw err;
       }),
       watchdog,
     ]);
-    if (watchdogTimer) clearTimeout(watchdogTimer);
+
+    // 没有收到 done（超时/截断）：用逐源结果聚合，保住已搜到的部分
+    if (final.list.length === 0 && final.failures.length === 0 && collected.length > 0) {
+      final = {
+        list: collected.flatMap((o) => o.list),
+        failures: collected
+          .filter((o) => !o.ok)
+          .map((o) => ({ sourceKey: o.sourceKey, error: o.error || '请求失败', timedOut: o.timedOut })),
+      };
+    }
     return final;
+  } finally {
+    if (watchdogTimer) clearTimeout(watchdogTimer);
+    signal?.removeEventListener('abort', forwardAbort);
   }
+}
 
 export type { SearchResponse, SearchResultItem };

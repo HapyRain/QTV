@@ -32,12 +32,10 @@ export default function AboutPage() {
         }
       >
         <section className="desk-card desk-section">
-          <h2>这是什么</h2>
-          <p>QTV 把搜索、播放、直播与离线缓存放在同一个桌面窗口里，所有请求都走本机，不需要账号。</p>
           <div className="desk-field">
             <div>
               <b>版本</b>
-              <span>{version ?? '1.1'} · Windows 桌面端</span>
+              <span>{version ?? '2.0.0'} · Windows 桌面端</span>
             </div>
             <span className="desk-kicker">AGPL-3.0</span>
           </div>

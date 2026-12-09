@@ -11,13 +11,14 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
 const DEFAULT_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 QTVDesktop/1.0';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 QTVDesktop/2.0';
 
 const MIME_MAP = {
   '.html': 'text/html; charset=utf-8',
@@ -69,38 +70,57 @@ const MAX_MEDIA_BYTES = 64 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 
-/** IPv4 私网/回环/链路本地/未指定：0/8、10/8、127/8、169.254/16、172.16/12、192.168/16 */
-function isPrivateV4(ip) {
+/**
+ * IPv4 私网/回环/链路本地/未指定判定。
+ * allowPrivate=true（仅限直播接口且用户显式开启「允许内网直播源」）时，放行局域网私网与 CGNAT，
+ * 但仍严格拦截 0/8（未指定）、127/8（本机回环）、169.254/16（链路本地/云元数据）、>=224（组播/保留）。
+ */
+function isPrivateV4(ip, allowPrivate = false) {
   const parts = ip.split('.').map((x) => Number(x));
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
   const [a, b] = parts;
-  if (a === 0 || a === 10 || a === 127) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 0 || a === 127) return true;
   if (a === 169 && b === 254) return true;
+  if (a >= 224) return true;
+  if (allowPrivate) return false;
+  if (a === 10) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 192 && b === 0) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a >= 224) return true;
+  if (a === 198 && (b === 18 || b === 19 || b === 51)) return true;
+  if (a === 203 && b === 0) return true;
   return false;
 }
 
+/** 用 WHATWG URL 规范化 IPv6（全写 → 压缩形式），失败时原样返回 */
+function canonicalizeIPv6(ip) {
+  try {
+    return new URL(`http://[${ip}]/`).hostname.replace(/^\[+|\]+$/g, '').toLowerCase();
+  } catch {
+    return String(ip).toLowerCase();
+  }
+}
+
 /** IPv6 私网（fc00::/7）、链路本地（fe80::/10）、回环/未指定；IPv4-mapped/compat 先还原成 v4 再判 */
-function isPrivateAddress(rawIp) {
+function isPrivateAddress(rawIp, allowPrivate = false) {
   const ip = rawIp.trim().replace(/^\[+|\]+$/g, '');
   const family = net.isIP(ip);
-  if (family === 4) return isPrivateV4(ip);
+  if (family === 4) return isPrivateV4(ip, allowPrivate);
   if (family !== 6) return false;
-  const v = ip.toLowerCase();
+  const v = canonicalizeIPv6(ip);
   if (v === '::' || v === '::1') return true;
   const dotted = /^::(?:ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(v);
-  if (dotted) return isPrivateV4(dotted[1]);
+  if (dotted) return isPrivateV4(dotted[1], allowPrivate);
   const hex = /^::(?:ffff:)?([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(v);
   if (hex) {
     const n = ((parseInt(hex[1], 16) << 16) | parseInt(hex[2], 16)) >>> 0;
-    return isPrivateV4(`${(n >>> 24) & 255}.${(n >>> 16) & 255}.${(n >>> 8) & 255}.${n & 255}`);
+    return isPrivateV4(`${(n >>> 24) & 255}.${(n >>> 16) & 255}.${(n >>> 8) & 255}.${n & 255}`, allowPrivate);
   }
-  return /^f[cd]/.test(v) || /^fe[89ab]/.test(v) || /^ff/.test(v);
+  if (/^fe[89ab]/.test(v) || /^ff/.test(v)) return true; // 链路本地与组播始终拦
+  if (allowPrivate) return false;
+  if (v.startsWith('64:ff9b:')) return true; // NAT64：可内嵌 IPv4 直达内网
+  return /^f[cd]/.test(v);
 }
 
 /**
@@ -135,7 +155,66 @@ async function mapLimit(items, limit, fn) {
   await Promise.all(workers);
 }
 
-async function assertPublicHttpUrl(rawUrl) {
+/** 有界 LRU + TTL 缓存（带并发请求合并，防止缓存击穿） */
+function createTtlCache({ ttlMs, maxEntries = 64 }) {
+  const store = new Map();
+  const inflight = new Map();
+  return {
+    get(key) {
+      const hit = store.get(key);
+      if (!hit) return undefined;
+      if (Date.now() > hit.exp) {
+        store.delete(key);
+        return undefined;
+      }
+      store.delete(key);
+      store.set(key, hit);
+      return hit.val;
+    },
+    set(key, val) {
+      store.delete(key);
+      if (store.size >= maxEntries) {
+        const oldest = store.keys().next().value;
+        if (oldest !== undefined) store.delete(oldest);
+      }
+      store.set(key, { val, exp: Date.now() + ttlMs });
+    },
+    delete(key) {
+      store.delete(key);
+    },
+    async getOrLoad(key, loader) {
+      const hit = this.get(key);
+      if (hit !== undefined) return hit;
+      let p = inflight.get(key);
+      if (!p) {
+        p = Promise.resolve()
+          .then(loader)
+          .then((val) => {
+            // 空结果不落缓存：一次瞬时失败/空响应不该在 TTL 内持续命中
+            if (val !== undefined && val !== null && !(Array.isArray(val) && val.length === 0)) {
+              this.set(key, val);
+            }
+            return val;
+          })
+          .finally(() => inflight.delete(key));
+        inflight.set(key, p);
+      }
+      return p;
+    },
+  };
+}
+
+/**
+ * 只缓存「解析到私网」的结论，不缓存公网结论：
+ * SSRF 闸门的目的是拦住 DNS rebinding（先解析公网、再重绑私网）。若把 public 结果
+ * 缓存在 TTL 内，攻击者只要在窗口期内切换解析就能绕过校验；而缓存拦截结论是安全的。
+ */
+const dnsBlockedCache = createTtlCache({ ttlMs: 60_000, maxEntries: 256 });
+/** 一个 EPG 索引可能包含数十万节目对象，只保留最近一份，避免大 XML 把常驻内存顶满 */
+const epgIndexCache = createTtlCache({ ttlMs: 5 * 60_000, maxEntries: 1 });
+const feedCache = createTtlCache({ ttlMs: 10 * 60_000, maxEntries: 16 });
+
+async function assertPublicHttpUrl(rawUrl, { allowPrivate = false } = {}) {
   let parsed;
   try {
     parsed = new URL(rawUrl);
@@ -148,11 +227,15 @@ async function assertPublicHttpUrl(rawUrl) {
   const host = parsed.hostname.replace(/^\[+|\]+$/g, '');
   if (!host) throw new HttpError(400, '缺少目标主机');
   if (net.isIP(host)) {
-    if (isPrivateAddress(host)) throw new HttpError(403, '不允许访问私有/保留网络地址');
+    if (isPrivateAddress(host, allowPrivate)) throw new HttpError(403, '不允许访问私有/保留网络地址');
     return parsed;
   }
   if (host.toLowerCase() === 'localhost' || host.toLowerCase().endsWith('.localhost')) {
     throw new HttpError(403, '不允许访问本机地址');
+  }
+  const hostKey = host.toLowerCase();
+  if (!allowPrivate && dnsBlockedCache.get(hostKey) === true) {
+    throw new HttpError(403, '目标地址解析到私有/保留网络');
   }
   let addresses;
   try {
@@ -161,7 +244,8 @@ async function assertPublicHttpUrl(rawUrl) {
     throw new HttpError(502, `无法解析目标主机：${host}`);
   }
   if (!addresses.length) throw new HttpError(502, `无法解析目标主机：${host}`);
-  if (addresses.some((a) => isPrivateAddress(a.address))) {
+  if (addresses.some((a) => isPrivateAddress(a.address, allowPrivate))) {
+    if (!allowPrivate) dnsBlockedCache.set(hostKey, true);
     throw new HttpError(403, '目标地址解析到私有/保留网络');
   }
   return parsed;
@@ -202,11 +286,16 @@ async function readBodyCapped(res, maxBytes) {
 
 async function fetchBuffer(
   targetUrl,
-  { timeoutMs = 12000, headers = {}, maxBytes = MAX_JSON_BYTES, head = false } = {}
+  { timeoutMs = 12000, headers = {}, maxBytes = MAX_JSON_BYTES, head = false, allowPrivate = false } = {}
 ) {
   let current = targetUrl;
+  const deadline = Date.now() + timeoutMs;
   for (let hop = 0; ; hop++) {
-    await assertPublicHttpUrl(current);
+    await assertPublicHttpUrl(current, { allowPrivate });
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' });
+    }
     let originRef = undefined;
     try {
       const u = new URL(current);
@@ -215,7 +304,7 @@ async function fetchBuffer(
       /* 上面已校验 */
     }
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const timer = setTimeout(() => ctrl.abort(), remainingMs);
     try {
       const res = await fetch(current, {
         signal: ctrl.signal,
@@ -276,90 +365,233 @@ async function fetchText(targetUrl, opts = {}) {
   };
 }
 
-/** Strip ad discontinuity groups from M3U8 playlist */
+/** 豆瓣 rexxar 榜单响应 → 前端条目；非 2xx 直接抛错，交给调用方回错误态 */
+function parseDoubanItems(r, type) {
+  if (!r.ok) throw new Error(`douban upstream ${r.status}`);
+  let data;
+  try {
+    data = JSON.parse(r.text);
+  } catch {
+    throw new Error('douban upstream bad json');
+  }
+  const list = Array.isArray(data?.subject_collection_items) ? data.subject_collection_items : [];
+  return list
+    .map((s) => {
+      const rating = Number(s?.rating?.value ?? 0);
+      const cover = String(s?.pic?.large || s?.pic?.normal || s?.cover?.url || '');
+      return {
+        id: String(s?.id || ''),
+        title: String(s?.title || ''),
+        cover,
+        ...(rating > 0 ? { rating: rating.toFixed(1) } : {}),
+        isTv: type === 'tv' || s?.type === 'tv',
+      };
+    })
+    .filter((s) => s.id && s.title);
+}
+
+/**
+ * 流式上游请求：只对「等待响应头」限时，拿到头之后 body 可无限时长透传。
+ * 直播 FLV 是单条永不结束的连接，用 fetchBuffer 的总时限必然失败。
+ *
+ * `signal` 是**客户端断开信号**，必须在 fetch 之前就接上：hls.js 拖动进度条会
+ * 立刻 abort 掉在途分片，这些请求大多还卡在「等响应头」阶段，如果等 fetch 返回后
+ * 才注册 close 监听，它们会一直占着上游连接直到 15s 超时，把本地代理和线程池拖满，
+ * 后续分片首字节被拖过 10s 就命中 hls.js 的 fragLoadPolicy 超时，表现为卡整 10 秒。
+ */
+async function fetchStream(targetUrl, { headers = {}, timeoutMs = 15000, signal, allowPrivate = false } = {}) {
+  let current = targetUrl;
+  const deadline = Date.now() + timeoutMs;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (signal?.aborted) throw new HttpError(499, '客户端已断开');
+    await assertPublicHttpUrl(current, { allowPrivate });
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) throw new HttpError(504, '上游响应超时');
+    let originRef;
+    try {
+      const u = new URL(current);
+      originRef = `${u.protocol}//${u.host}/`;
+    } catch {
+      /* 上面已校验 */
+    }
+    const controller = new AbortController();
+    // 客户端断开 → 立刻中止这一跳（包括 body 流式读取阶段）
+    const onClientAbort = () => controller.abort();
+    if (signal) signal.addEventListener('abort', onClientAbort, { once: true });
+    const timer = setTimeout(() => controller.abort(), remainingMs);
+    let res;
+    try {
+      res = await fetch(current, {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {
+          'User-Agent': DEFAULT_UA,
+          Accept: '*/*',
+          ...(originRef ? { Referer: originRef } : {}),
+          ...headers,
+        },
+      });
+    } catch (err) {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onClientAbort);
+      throw err;
+    }
+    clearTimeout(timer);
+    if (REDIRECT_STATUS.has(res.status)) {
+      signal?.removeEventListener('abort', onClientAbort);
+      try {
+        await res.body?.cancel();
+      } catch {
+        /* 已断开 */
+      }
+      const location = res.headers.get('location');
+      if (!location) throw new HttpError(502, `上游返回 ${res.status} 但缺少跳转地址`);
+      if (hop >= MAX_REDIRECTS) throw new HttpError(502, '重定向次数超过 3 次');
+      try {
+        current = new URL(location, current).toString();
+      } catch {
+        throw new HttpError(502, '上游返回了无效的跳转地址');
+      }
+      continue;
+    }
+    // 成功这一跳：保留 onClientAbort，body 还在流式读取，客户端断开要继续生效
+    return { res, finalUrl: current, controller };
+  }
+  throw new HttpError(502, '重定向次数超过 3 次');
+}
+
+/**
+ * 是否存在「AES-128 但没有显式 IV」的密钥行（与 web/src/lib/m3u8.ts 对齐）。
+ * 这类流的分片 IV = EXT-X-MEDIA-SEQUENCE + 分片序号；剔除广告分片会让序号整体前移，
+ * 解密用错 IV 直接产出损坏画面。宁可不剥广告，也不能破坏解密。
+ */
+function hasImplicitIvAes(lines) {
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t.startsWith('#EXT-X-KEY')) continue;
+    if (!/METHOD=AES-128/i.test(t)) continue;
+    if (!/IV=0[xX][0-9a-fA-F]+/i.test(t)) return true;
+  }
+  return false;
+}
+
+/** Strip ad discontinuity groups from M3U8 playlist (aligned with web/src/lib/m3u8.ts: preserves EXT-X-KEY/MAP & multi-group streams) */
 export function stripM3u8Ads(content) {
   if (!content || !content.includes('#EXTM3U')) return content;
-  const lines = content.split(/\r?\n/);
-  const adPathRe = /(?:ad|ads|advert|preroll|midroll|sponsor|commercial|guanggao)[/_.-]/i;
+  let lines = content.split(/\r?\n/);
+  if (hasImplicitIvAes(lines)) return content;
+  const adPathRe = /(?:adjump|advert|preroll|midroll|sponsor|commercial|guanggao|\/(?:ad|ads)\/)/i;
+  const isDisc = (l) => l.trim() === '#EXT-X-DISCONTINUITY';
+  const isSegment = (l) => {
+    const t = l.trim();
+    return t !== '' && !t.startsWith('#');
+  };
+  const isKeyOrMap = (l) => {
+    const t = l.trim();
+    return t.startsWith('#EXT-X-KEY') || t.startsWith('#EXT-X-MAP');
+  };
 
-  // Group into discontinuity blocks
-  const headerLines = [];
-  const groups = [[]];
-  let inSegments = false;
-  let pendingTags = [];
+  const scanGroups = (lines) => {
+    const discIdx = [];
+    for (let i = 0; i < lines.length; i++) if (isDisc(lines[i])) discIdx.push(i);
+    const bounds = [0, ...discIdx, lines.length];
+    const groups = [];
+    for (let k = 0; k < bounds.length - 1; k++) {
+      const start = k === 0 ? 0 : bounds[k] + 1;
+      const end = bounds[k + 1];
+      let seconds = 0;
+      let count = 0;
+      let allAdUrl = true;
+      for (let i = start; i < end; i++) {
+        const t = lines[i].trim();
+        const m = t.match(/^#EXTINF:\s*([\d.]+)/);
+        if (m) seconds += parseFloat(m[1]) || 0;
+        else if (isSegment(lines[i])) {
+          count += 1;
+          if (!adPathRe.test(t)) allAdUrl = false;
+        }
+      }
+      groups.push({ start, end, discLine: k === 0 ? -1 : bounds[k], seconds, count, allAdUrl: count > 0 && allAdUrl });
+    }
+    return groups;
+  };
 
-  for (const raw of lines) {
-    const line = raw.trim();
-    if (!line) continue;
-    if (line.startsWith('#EXT-X-DISCONTINUITY') && !line.startsWith('#EXT-X-DISCONTINUITY-SEQUENCE')) {
-      inSegments = true;
-      groups.push([]);
-      continue;
-    }
-    if (line.startsWith('#EXTINF:')) {
-      inSegments = true;
-      pendingTags.push(line);
-      continue;
-    }
-    if (!line.startsWith('#')) {
-      inSegments = true;
-      const durMatch = pendingTags.find((t) => t.startsWith('#EXTINF:'))?.match(/#EXTINF:\s*([\d.]+)/);
-      const duration = durMatch ? parseFloat(durMatch[1]) : 0;
-      groups[groups.length - 1].push({
-        tags: [...pendingTags],
-        uri: line,
-        duration: Number.isFinite(duration) ? duration : 0,
-      });
-      pendingTags = [];
-      continue;
-    }
-    if (!inSegments) {
-      headerLines.push(line);
-    } else {
-      pendingTags.push(line);
-    }
-  }
-
-  const nonEmptyGroups = groups.filter((g) => g.length > 0);
-  if (nonEmptyGroups.length <= 1) {
-    // Only filter explicit ad URLs
-    const filtered = (nonEmptyGroups[0] || []).filter((seg) => !adPathRe.test(seg.uri));
-    const out = [...headerLines];
-    for (const seg of filtered) {
-      out.push(...seg.tags, seg.uri);
-    }
-    if (!out.some((l) => l.startsWith('#EXT-X-ENDLIST')) && content.includes('#EXT-X-ENDLIST')) {
-      out.push('#EXT-X-ENDLIST');
-    }
-    return out.join('\n') + '\n';
-  }
-
-  // Find dominant group by total duration
-  const totals = nonEmptyGroups.map((g) => g.reduce((acc, s) => acc + s.duration, 0));
-  const maxTotal = Math.max(...totals, 1);
-
-  const keptGroups = nonEmptyGroups.filter((g, idx) => {
-    const totalDur = totals[idx];
-    const hasAdUrl = g.some((s) => adPathRe.test(s.uri));
-    if (hasAdUrl && totalDur < maxTotal * 0.5) return false;
-    if (g.length <= 6 && totalDur <= 45 && maxTotal > 120) return false;
-    return true;
-  });
-
-  const out = [...headerLines];
-  const finalGroups = keptGroups.length > 0 ? keptGroups : nonEmptyGroups;
-  finalGroups.forEach((g, idx) => {
-    if (idx > 0) out.push('#EXT-X-DISCONTINUITY');
-    for (const seg of g) {
-      if (!adPathRe.test(seg.uri)) {
-        out.push(...seg.tags, seg.uri);
+  // Stage 1: URL-marked ad groups (preserve KEY/MAP)
+  {
+    const groups = scanGroups(lines);
+    const drop = new Array(lines.length).fill(false);
+    for (let k = 1; k < groups.length; k++) {
+      const g = groups[k];
+      if (!g.allAdUrl) continue;
+      if (g.discLine >= 0) drop[g.discLine] = true;
+      for (let i = g.start; i < g.end; i++) {
+        if (!isKeyOrMap(lines[i])) drop[i] = true;
       }
     }
-  });
-  if (content.includes('#EXT-X-ENDLIST') && !out.includes('#EXT-X-ENDLIST')) {
-    out.push('#EXT-X-ENDLIST');
+    if (drop.some(Boolean)) lines = lines.filter((_, i) => !drop[i]);
   }
-  return out.join('\n') + '\n';
+
+  // Stage 2: Short interstitials (<=30s) bounded by long neighbors (>=120s)
+  {
+    const groups = scanGroups(lines);
+    const drop = new Array(lines.length).fill(false);
+    for (let k = 1; k < groups.length - 1; k++) {
+      const g = groups[k];
+      const prev = groups[k - 1];
+      const next = groups[k + 1];
+      if (g.count === 0 || g.discLine < 0) continue;
+      if (g.seconds <= 0 || g.seconds > 30) continue;
+      if (prev.seconds < 120 || next.seconds < 120) continue;
+      drop[g.discLine] = true;
+      for (let i = g.start; i < g.end; i++) {
+        if (!isKeyOrMap(lines[i])) drop[i] = true;
+      }
+    }
+    if (drop.some(Boolean)) lines = lines.filter((_, i) => !drop[i]);
+  }
+
+  // Stage 3: Lead ad group (only when non-isomorphic to subsequent groups)
+  {
+    const discIdx = [];
+    for (let i = 0; i < lines.length; i++) if (isDisc(lines[i])) discIdx.push(i);
+    let skipLead = false;
+    if (discIdx.length >= 4) {
+      const groupSize = (from, to) => {
+        let seg = 0;
+        for (let k = from; k < to; k++) if (isSegment(lines[k])) seg += 1;
+        return seg;
+      };
+      const leadSize = groupSize(discIdx[0] + 1, discIdx[1]);
+      const others = [];
+      for (let g = 1; g < discIdx.length; g++) {
+        others.push(groupSize(discIdx[g] + 1, g + 1 < discIdx.length ? discIdx[g + 1] : lines.length));
+      }
+      others.sort((a, b) => a - b);
+      const median = others[Math.floor(others.length / 2)];
+      if (Math.abs(leadSize - median) <= Math.max(3, median * 0.5)) skipLead = true;
+    }
+    if (!skipLead && discIdx.length >= 2 && !lines.slice(0, discIdx[0]).some(isSegment)) {
+      const firstDisc = discIdx[0];
+      const nextDisc = discIdx[1];
+      let seconds = 0;
+      let count = 0;
+      for (let i = firstDisc + 1; i < nextDisc; i++) {
+        const m = lines[i].trim().match(/^#EXTINF:\s*([\d.]+)/);
+        if (m) seconds += parseFloat(m[1]) || 0;
+        else if (isSegment(lines[i])) count += 1;
+      }
+      if (count > 0 && count <= 20 && seconds > 0 && seconds <= 90) {
+        lines = lines.filter((l, i) => i < firstDisc || i >= nextDisc || isKeyOrMap(l));
+      }
+    }
+  }
+
+  // Clean leading DISCONTINUITY before first media segment
+  const firstSeg = lines.findIndex(isSegment);
+  if (firstSeg > 0) {
+    lines = lines.filter((l, i) => !(i < firstSeg && isDisc(l)));
+  }
+  return lines.join('\n') + (content.endsWith('\n') ? '' : '\n');
 }
 
 export function rewriteM3u8Urls(content, baseUrl, proxyPrefix, stripAds = false) {
@@ -551,8 +783,10 @@ function parseM3uPlaylist(text) {
       };
     } else if (!line.startsWith('#')) {
       if (line.includes(',') && !current) {
-        // Genre/Title,http://... format
-        const [title, url] = line.split(',');
+        // Genre/Title,http://... format: split at ',http' so commas inside title or URL query stay intact
+        const httpIdx = line.search(/,\s*https?:\/\//i);
+        const title = httpIdx >= 0 ? line.slice(0, httpIdx) : '';
+        const url = httpIdx >= 0 ? line.slice(httpIdx + 1) : '';
         if (url && /^https?:\/\//i.test(url.trim())) {
           channels.push({
             id: url.trim(),
@@ -656,7 +890,7 @@ function parseSourceListPayload(rawText) {
     for (const site of data.sites) {
       if (!site || typeof site !== 'object') continue;
       const apiStr = String(site.api ?? '');
-      if (site. searchable === 0) {
+      if (site.searchable === 0) {
         skip('unsearchable');
         continue;
       }
@@ -728,27 +962,39 @@ function sendJson(res, status, payload) {
   res.end(body);
 }
 
-/** XMLTV 时间戳 "20261114120000 +0800" → epoch ms；缺时区按 UTC */
+/** XMLTV 时间戳 "20261114120000(.fff)? (+0800|Z)?" → epoch ms；缺时区按 UTC */
 function parseXmltvTime(value) {
-  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?\s*([+-]\d{4})?/.exec(String(value || '').trim());
+  const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?(?:\.(\d{1,3}))?(?:\s*([+-]\d{4})|Z)?/.exec(
+    String(value || '').trim()
+  );
   if (!m) return 0;
-  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0));
-  if (!m[7]) return ms;
-  const sign = m[7][0] === '-' ? -1 : 1;
-  return ms - sign * (Number(m[7].slice(1, 3)) * 60 + Number(m[7].slice(3, 5))) * 60000;
+  const frac = m[7] ? Number(m[7].padEnd(3, '0')) : 0;
+  const ms = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0), frac);
+  if (!m[8]) return ms;
+  const sign = m[8][0] === '-' ? -1 : 1;
+  return ms - sign * (Number(m[8].slice(1, 3)) * 60 + Number(m[8].slice(3, 5))) * 60000;
 }
 
-/** 解析 XMLTV 节目单；channelId 为空时返回全部频道，非空时按台号过滤（大小写不敏感） */
-function parseXmltvPrograms(xml, channelId) {
-  const wanted = String(channelId || '').toLowerCase();
-  const programs = [];
+/**
+ * EPG 索引裁剪窗口：前端只用「当前节目 + 未来 5 档」，保留已播完 2 小时到未来 48 小时
+ * 足够覆盖；裁剪后单个频道的节目数也被封顶，避免多天份大 EPG 常驻内存。
+ */
+const EPG_KEEP_BEFORE_MS = 2 * 60 * 60 * 1000;
+const EPG_KEEP_AHEAD_MS = 48 * 60 * 60 * 1000;
+const EPG_MAX_PER_CHANNEL = 300;
+
+/** 单趟解析 XMLTV 并按 channelId 建索引（供 5 分钟 TTL 缓存复用，切台 0 网络开销） */
+function buildXmltvIndex(xml) {
+  const byChannel = new Map();
+  const now = Date.now();
+  const keepFrom = now - EPG_KEEP_BEFORE_MS;
+  const keepTo = now + EPG_KEEP_AHEAD_MS;
   const re = /<programme\s+([^>]+)>([\s\S]*?)<\/programme>/gi;
   let m;
   while ((m = re.exec(xml)) !== null) {
     const attrs = m[1];
     const inner = m[2];
     const channel = (attrs.match(/channel="([^"]+)"/i) || [])[1] || '';
-    if (wanted && channel.toLowerCase() !== wanted) continue;
     const start = parseXmltvTime((attrs.match(/start="([^"]+)"/i) || [])[1]);
     const stop = parseXmltvTime((attrs.match(/stop="([^"]+)"/i) || [])[1]);
     const title = ((inner.match(/<title[^>]*>([\s\S]*?)<\/title>/i) || [])[1] || '')
@@ -758,10 +1004,43 @@ function parseXmltvPrograms(xml, channelId) {
       .replace(/<!\[CDATA\[|\]\]>/g, '')
       .trim();
     if (!title || !start) continue;
-    programs.push({ channelId: channel, start, stop, title, ...(desc ? { desc } : {}) });
+    if (stop <= keepFrom || start >= keepTo) continue;
+    const item = { channelId: channel, start, stop, title, ...(desc ? { desc } : {}) };
+    const key = channel.toLowerCase();
+    const list = byChannel.get(key);
+    if (list) list.push(item);
+    else byChannel.set(key, [item]);
   }
-  programs.sort((a, b) => a.start - b.start);
-  return programs;
+  const all = [];
+  for (const list of byChannel.values()) {
+    list.sort((a, b) => a.start - b.start);
+    if (list.length > EPG_MAX_PER_CHANNEL) list.length = EPG_MAX_PER_CHANNEL;
+    for (const program of list) all.push(program);
+  }
+  all.sort((a, b) => a.start - b.start);
+  return { byChannel, all };
+}
+
+/** 二分查找当前/下一节目 O(log N) */
+function findCurrentAndNext(programs, now) {
+  const n = programs.length;
+  if (n === 0) return {};
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (programs[mid].start <= now) lo = mid + 1;
+    else hi = mid;
+  }
+  const next = lo < n ? programs[lo] : undefined;
+  let current;
+  for (let i = lo - 1; i >= 0; i--) {
+    if (programs[i].stop > now) {
+      current = programs[i];
+      break;
+    }
+  }
+  return { current, next };
 }
 
 /** master playlist 的第一个 variant；不是 master 时返回 null */
@@ -802,7 +1081,7 @@ function m3u8LastSegment(text, baseUrl) {
  * 单条直播测活：入口 →（master 时穿透 variant）→ 最新分片，只取响应头不下载媒体。
  * 结果字段对齐前端 LiveProbeResult：level 标明探测深度，timedOut 用于区分「慢」与「挂」。
  */
-async function probeLiveUrl(url) {
+async function probeLiveUrl(url, { allowPrivate = false } = {}) {
   const t0 = Date.now();
   let referer;
   try {
@@ -814,7 +1093,7 @@ async function probeLiveUrl(url) {
   const isM3u8Hint = /\.m3u8(\?|$)/i.test(url);
   try {
     // 扩展名像 m3u8 才读响应体；否则先只取响应头，免得对着 FLV 直播流把整个 body 读进内存
-    const entry = await fetchBuffer(url, { timeoutMs: 6500, headers, head: !isM3u8Hint });
+    const entry = await fetchBuffer(url, { timeoutMs: 6500, headers, head: !isM3u8Hint, allowPrivate });
     const ct = entry.contentType.toLowerCase();
     const isM3u8 = ct.includes('mpegurl') || isM3u8Hint;
     if (!entry.ok) {
@@ -844,7 +1123,7 @@ async function probeLiveUrl(url) {
     // 扩展名不像 HLS 但响应是 m3u8（少见）：补一次正文，否则拿不到 playlist 内容
     let body = entry.buffer;
     if (body.length === 0) {
-      body = (await fetchBuffer(url, { timeoutMs: 6500, headers })).buffer;
+      body = (await fetchBuffer(url, { timeoutMs: 6500, headers, allowPrivate })).buffer;
     }
     const text = decodeBuffer(body, 'utf-8').replace(/^\uFEFF/, '').trimStart();
     if (!/^#EXTM3U/.test(text)) {
@@ -862,7 +1141,7 @@ async function probeLiveUrl(url) {
     let mediaUrl = entry.finalUrl;
     const variant = m3u8FirstVariant(text, entry.finalUrl);
     if (variant) {
-      const sub = await fetchBuffer(variant, { timeoutMs: 6500, headers });
+      const sub = await fetchBuffer(variant, { timeoutMs: 6500, headers, allowPrivate });
       const subText = decodeBuffer(sub.buffer, 'utf-8').replace(/^\uFEFF/, '').trimStart();
       if (!sub.ok || !/^#EXTM3U/.test(subText)) {
         return {
@@ -893,6 +1172,7 @@ async function probeLiveUrl(url) {
       timeoutMs: 4000,
       head: true,
       headers: { ...headers, Range: 'bytes=0-1' },
+      allowPrivate,
     });
     if (!seg.ok) {
       return {
@@ -966,7 +1246,7 @@ function resolveLocalFile(rawPath, baseDir) {
   return { file: real, size: stat.size };
 }
 
-export function createLocalServer({ wwwDir, downloadDir } = {}) {
+export function createLocalServer({ wwwDir, downloadDir, version } = {}) {
   // 必须先 resolve：调用方传进来的 wwwDir 可能带正斜杠（"E:/x/www"），
   // 而下面 candidate.startsWith(resolvedWww + path.sep) 比较的是反斜杠，不归一化会全部 404
   const resolvedWww = path.resolve(
@@ -977,6 +1257,8 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
   );
   // 离线缓存目录：主进程传入 app.getPath('videos')/QTV；CLI/测试直接跑时退回用户 Videos
   const resolvedVideos = path.resolve(downloadDir || path.join(os.homedir(), 'Videos', 'QTV'));
+  // 用户设置「允许内网直播源」（默认关）：仅放行 /api/live/* 局域网段，/api/proxy 仍严格拦截
+  let liveAllowPrivate = false;
 
   return http.createServer(async (req, res) => {
     try {
@@ -1008,9 +1290,12 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
       if (pathname === '/api/player-state') {
         // 前端 sendPlayerState 用 GET 查询参数传状态（同名同义），POST body 保留兼容
         const incoming = req.method === 'POST' ? await readRequestBody(req, urlObj) : {};
-        for (const key of ['paused', 'fullscreen']) {
+        for (const key of ['paused', 'fullscreen', 'liveAllowPrivate']) {
           const raw = urlObj.searchParams.get(key);
           if (raw !== null) incoming[key] = raw === '1' || raw === 'true';
+        }
+        if (typeof incoming.liveAllowPrivate === 'boolean') {
+          liveAllowPrivate = incoming.liveAllowPrivate;
         }
         for (const key of ['brightness', 'volume']) {
           const raw = urlObj.searchParams.get(key);
@@ -1035,7 +1320,7 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
           protected: false,
           verified: true,
           setupRequired: false,
-          version: '1.1',
+          version: version || '2.0.0',
           platform: 'windows',
           // 前端 AuthStatusResponse 契约字段：本机无密码、无预置源
           passwordRequired: false,
@@ -1075,7 +1360,7 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
               ? 'movie_top250'
               : 'movie_hot';
         const target = `https://m.douban.com/rexxar/api/v2/subject_collection/${collection}/items?start=${pageStart}&count=${pageSize}`;
-        try {
+        const loadDouban = async () => {
           const r = await fetchText(target, {
             timeoutMs: 9000,
             headers: {
@@ -1086,24 +1371,18 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
               Accept: 'application/json',
             },
           });
-          const data = JSON.parse(r.text);
-          const list = Array.isArray(data.subject_collection_items) ? data.subject_collection_items : [];
-          const items = list
-            .map((s) => {
-              const rating = Number(s?.rating?.value ?? 0);
-              const cover = String(s?.pic?.large || s?.pic?.normal || s?.cover?.url || '');
-              return {
-                id: String(s?.id || ''),
-                title: String(s?.title || ''),
-                cover,
-                ...(rating > 0 ? { rating: rating.toFixed(1) } : {}),
-                isTv: type === 'tv' || s?.type === 'tv',
-              };
-            })
-            .filter((s) => s.id && s.title);
+          return parseDoubanItems(r, type);
+        };
+        try {
+          const cacheKey = `douban:${collection}:${pageStart}:${pageSize}`;
+          const forceRefresh = urlObj.searchParams.get('force') === '1';
+          const items = forceRefresh
+            ? await loadDouban()
+            : await feedCache.getOrLoad(cacheKey, loadDouban);
           sendJson(res, 200, { items });
         } catch {
-          sendJson(res, 200, { items: [] });
+          // 明确回 502 而不是 200 + 空数组：前端据此显示可重试的错误态，而不是永久「正在加载」
+          sendJson(res, 502, { error: '豆瓣数据获取失败，请稍后重试' });
         }
         return;
       }
@@ -1317,7 +1596,7 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
         }
         let r;
         try {
-          r = await fetchText(url, { timeoutMs: 12000 });
+          r = await fetchText(url, { timeoutMs: 12000, allowPrivate: liveAllowPrivate });
         } catch (err) {
           if (err instanceof HttpError) throw err;
           sendJson(res, 502, { error: `订阅地址请求失败：${err?.message || '未知错误'}` });
@@ -1372,15 +1651,24 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
           return;
         }
         try {
-          const r = await fetchBuffer(url, { timeoutMs: 15000 });
-          let xmlBuf = r.buffer;
-          if (url.endsWith('.gz') || (xmlBuf[0] === 0x1f && xmlBuf[1] === 0x8b)) {
-            xmlBuf = zlib.gunzipSync(xmlBuf);
-          }
-          const programs = parseXmltvPrograms(decodeBuffer(xmlBuf, 'utf-8'), channelId);
-          const now = Date.now();
-          const current = programs.find((p) => p.start <= now && p.stop > now);
-          const next = programs.find((p) => p.start > now);
+          // 缓存命中前也要先过 SSRF 校验：用户关闭「允许内网直播源」后必须立即拦截
+          await assertPublicHttpUrl(url, { allowPrivate: liveAllowPrivate });
+          const force = urlObj.searchParams.get('force') === '1';
+          if (force) epgIndexCache.delete(url);
+          const index = await epgIndexCache.getOrLoad(url, async () => {
+            const r = await fetchBuffer(url, { timeoutMs: 15000, allowPrivate: liveAllowPrivate });
+            // 上游 500/404 不能当成「空节目单」缓存 5 分钟：抛错让 getOrLoad 不落缓存，
+            // 前端下次请求会重新拉取。
+            if (!r.ok) throw new HttpError(502, `EPG 拉取失败：HTTP ${r.status}`);
+            let xmlBuf = r.buffer;
+            if (url.endsWith('.gz') || (xmlBuf[0] === 0x1f && xmlBuf[1] === 0x8b)) {
+              // 压缩比可能极高（几十 MB → 几十 GB）：必须设置解压上限，否则会打爆主进程
+              xmlBuf = zlib.gunzipSync(xmlBuf, { maxOutputLength: 64 * 1024 * 1024 });
+            }
+            return buildXmltvIndex(decodeBuffer(xmlBuf, 'utf-8'));
+          });
+          const programs = channelId ? (index.byChannel.get(channelId.toLowerCase()) || []) : index.all;
+          const { current, next } = findCurrentAndNext(programs, Date.now());
           sendJson(res, 200, {
             channelId,
             ...(current ? { current } : {}),
@@ -1408,8 +1696,10 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
         const stream = urlObj.searchParams.get('stream') === '1';
 
         if (!stream) {
-          // 非流式：前端 liveTest/批量测活一次拿整批
-          const results = await Promise.all(urls.map((u) => probeLiveUrl(u)));
+          const results = new Array(urls.length);
+          await mapLimit(urls, 8, async (u, idx) => {
+            results[idx] = await probeLiveUrl(u, { allowPrivate: liveAllowPrivate });
+          });
           sendJson(res, 200, { results });
           return;
         }
@@ -1426,9 +1716,10 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
             /* 客户端已断开 */
           }
         };
-        await Promise.all(
-          urls.map(async (u) => writeResult(await probeLiveUrl(u)))
-        );
+        await mapLimit(urls, 8, async (u) => {
+          if (res.writableEnded || res.destroyed) return;
+          writeResult(await probeLiveUrl(u, { allowPrivate: liveAllowPrivate }));
+        });
         res.end();
         return;
       }
@@ -1477,7 +1768,10 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
         };
 
         if (!stream) {
-          const results = await Promise.all(items.map(probeItem));
+          const results = new Array(items.length);
+          await mapLimit(items, 8, async (it, idx) => {
+            results[idx] = await probeItem(it);
+          });
           sendJson(res, 200, { results });
           return;
         }
@@ -1496,7 +1790,10 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
             /* 客户端已断开 */
           }
         };
-        await Promise.all(items.map(async (it) => writeResult(await probeItem(it))));
+        await mapLimit(items, 8, async (it) => {
+          if (res.writableEnded || res.destroyed) return;
+          writeResult(await probeItem(it));
+        });
         res.end();
         return;
       }
@@ -1523,21 +1820,61 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
         // 前端去广告开关是 adFilter，旧调用方传 stripAds，两者同义
         const adFilter =
           urlObj.searchParams.get('adFilter') === '1' || urlObj.searchParams.get('stripAds') === '1';
-        // 目标校验（协议白名单 + DNS 全量解析）+ 64MB 上限都在 fetchBuffer 内完成
-        const r = await fetchBuffer(targetUrl, { timeoutMs: 15000, maxBytes: MAX_MEDIA_BYTES });
-        const ct = r.contentType.toLowerCase();
-        // 必须带 r.ok：上游 403/404 返回的 HTML 错误页若带 .m3u8 地址，会被当成播放列表
+        // 流式代理：转发 Range / 206 / Content-Range，body 直接 pipe，
+        // 支持直播 FLV 与大于 64MB 的渐进式 MP4（不再整包读入内存）。
+        const rangeHeader = String(req.headers.range || '').trim();
+        // 客户端断开信号必须**先**建立再发起上游请求：播放器拖动时 abort 的分片大多
+        // 还卡在等响应头阶段，晚注册会让这些请求一直占着上游连接到 15s 超时。
+        const clientGone = new AbortController();
+        let clientClosed = false;
+        // 用 res 的 close（请求体早已读完，req 的 close 不可靠）
+        res.on('close', () => {
+          clientClosed = true;
+          try { clientGone.abort(); } catch { /* ignore */ }
+        });
+        let upstream;
+        try {
+          upstream = await fetchStream(targetUrl, {
+            headers: rangeHeader ? { Range: rangeHeader } : {},
+            timeoutMs: 15000,
+            signal: clientGone.signal,
+            allowPrivate: isLiveStream ? liveAllowPrivate : false,
+          });
+        } catch (err) {
+          // 客户端主动断开：回包已经没意义了，直接结束
+          if (clientClosed || clientGone.signal.aborted) {
+            try { res.end(); } catch { /* ignore */ }
+            return;
+          }
+          sendJson(res, err?.status || 502, { error: '代理请求失败' });
+          return;
+        }
+        if (clientClosed) {
+          try { upstream.controller.abort(); } catch { /* ignore */ }
+          try { await upstream.res.body?.cancel(); } catch { /* ignore */ }
+          try { res.end(); } catch { /* ignore */ }
+          return;
+        }
+        const upRes = upstream.res;
+        const finalUrl = upstream.finalUrl;
+        const ct = (upRes.headers.get('content-type') || '').toLowerCase();
+        // 必须带 upRes.ok：上游 403/404 返回的 HTML 错误页若带 .m3u8 地址，会被当成播放列表
         // 改写成 200 OK，播放器拿到的就是一份「假 playlist」
         const looksLikeM3u8 =
-          r.ok &&
-          (ct.includes('mpegurl') ||
-            /\.m3u8(\?|$)/i.test(r.finalUrl) ||
-            r.buffer.subarray(0, 16).toString('utf-8').startsWith('#EXTM3U'));
+          upRes.ok &&
+          (ct.includes('mpegurl') || /\.m3u8(\?|$)/i.test(finalUrl));
 
         if (looksLikeM3u8) {
-          const text = decodeBuffer(r.buffer, 'utf-8');
+          let playlistBuf;
+          try {
+            playlistBuf = await readBodyCapped(upRes, 8 * 1024 * 1024);
+          } catch (err) {
+            sendJson(res, 413, { error: err?.message || '播放列表体积过大' });
+            return;
+          }
+          const text = decodeBuffer(playlistBuf, 'utf-8');
           const proxyPrefix = isLiveStream ? '/api/live/stream?url=' : '/api/proxy?url=';
-          const rewritten = rewriteM3u8Urls(text, r.finalUrl, proxyPrefix, adFilter);
+          const rewritten = rewriteM3u8Urls(text, finalUrl, proxyPrefix, adFilter);
           res.writeHead(200, {
             'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
             'Cache-Control': 'no-store',
@@ -1546,12 +1883,35 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
           return;
         }
 
-        res.writeHead(r.status || 200, {
-          'Content-Type': r.contentType || 'application/octet-stream',
+        const outHeaders = {
+          'Content-Type': upRes.headers.get('content-type') || 'application/octet-stream',
           // 失败响应不能缓存：封面偶发 403/404 会被浏览器记住一小时，期间怎么刷都出不来图
-          'Cache-Control': r.ok ? 'public, max-age=3600' : 'no-store',
+          'Cache-Control': upRes.ok ? 'public, max-age=3600' : 'no-store',
+        };
+        // fetch 会自动解压；带 content-encoding 时不能原样转发 content-length，否则长度不一致
+        const encoded = upRes.headers.get('content-encoding');
+        for (const name of ['content-range', 'accept-ranges', 'etag', 'last-modified']) {
+          const v = upRes.headers.get(name);
+          if (v) outHeaders[name] = v;
+        }
+        if (!encoded) {
+          const len = upRes.headers.get('content-length');
+          if (len) outHeaders['Content-Length'] = len;
+        }
+
+        res.writeHead(upRes.status || 200, outHeaders);
+        if (!upRes.body || req.method === 'HEAD') {
+          try { await upRes.body?.cancel(); } catch { /* ignore */ }
+          res.end();
+          return;
+        }
+        const stream = Readable.fromWeb(upRes.body);
+        stream.on('error', () => res.destroy());
+        // abort 已由上面 clientGone 的监听统一处理，这里只需停掉转发流
+        res.on('close', () => {
+          stream.destroy();
         });
-        res.end(r.buffer);
+        stream.pipe(res);
         return;
       }
 
@@ -1607,8 +1967,10 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
           return;
         }
         const stream = fs.createReadStream(file, { start, end });
-        // 头已发出，读错误只能掐连接，回不了状态码
         stream.on('error', () => res.destroy());
+        res.on('close', () => {
+          if (!stream.destroyed) stream.destroy();
+        });
         stream.pipe(res);
         return;
       }
@@ -1643,11 +2005,26 @@ export function createLocalServer({ wwwDir, downloadDir } = {}) {
           fs.statSync(candidate).isFile()
         ) {
           const ext = path.extname(candidate).toLowerCase();
+          // relPath 以 '/' 开头（如 /_next/static/...），先去掉前导斜杠再判断前缀
+          const relPosix = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
+          // 只有内容哈希过的 _next/static 才能 immutable；.txt/.webmanifest/sw.js 等
+          // 固定文件名缓存一年会在升级后继续指向已不存在的 chunk。
+          const cacheControl =
+            ext === '.html'
+              ? 'no-cache'
+              : relPosix.startsWith('_next/static/')
+                ? 'public, max-age=31536000, immutable'
+                : 'no-cache';
           res.writeHead(200, {
             'Content-Type': MIME_MAP[ext] || 'application/octet-stream',
-            'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable',
+            'Cache-Control': cacheControl,
           });
-          fs.createReadStream(candidate).pipe(res);
+          const rs = fs.createReadStream(candidate);
+          rs.on('error', () => res.destroy());
+          res.on('close', () => {
+            if (!rs.destroyed) rs.destroy();
+          });
+          rs.pipe(res);
           return;
         }
       }

@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { guardRequest, jsonError } from '@/lib/api-guard';
-import { checkLiveUrlAllowed } from '@/lib/ssrf';
-import { fetchUpstream } from '@/lib/fetch-utils';
+import { allowLivePrivate, checkLiveUrlAllowed } from '@/lib/ssrf';
+import { fetchUpstream, readBodyBytesCapped } from '@/lib/fetch-utils';
 import { getLiveCache, setLiveCache } from '@/lib/live-cache';
 import { currentAndNext, parseXmltv } from '@/lib/xmltv';
 import type { EpgProgram } from '@/lib/types';
@@ -12,6 +12,7 @@ export const dynamic = 'force-dynamic';
 const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 /** XMLTV 文件较大，放宽抓取超时 */
 const FETCH_TIMEOUT_MS = 30_000;
+const MAX_EPG_BYTES = 32 * 1024 * 1024;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -38,12 +39,22 @@ export async function GET(req: Request) {
   let programMap: Map<string, EpgProgram[]> | undefined = force ? undefined : getLiveCache(key);
   if (!programMap) {
     try {
-      const res = await fetchUpstream(url, { timeoutMs: FETCH_TIMEOUT_MS, retries: 0, allowPrivate: true });
+      const res = await fetchUpstream(url, { timeoutMs: FETCH_TIMEOUT_MS, retries: 0, allowPrivate: allowLivePrivate() });
       if (!res.ok) {
         return jsonError(`节目单地址请求失败: ${res.status}`, 502);
       }
+      const declared = Number(res.headers.get('content-length') || 0);
+      if (declared > MAX_EPG_BYTES) {
+        try { await res.body?.cancel(); } catch { /* ignore */ }
+        return jsonError('节目单文件过大（上限 32MB）', 413);
+      }
       // gzip 由 parseXmltv 内识别（fetch 对 .gz 不会自动解压）
-      const buf = Buffer.from(await res.arrayBuffer());
+      let buf: Buffer;
+      try {
+        buf = Buffer.from(await readBodyBytesCapped(res, MAX_EPG_BYTES));
+      } catch (err) {
+        return jsonError(err instanceof Error ? err.message : '节目单读取失败', 413);
+      }
       programMap = parseXmltv(buf, WINDOW_MS);
       setLiveCache(key, programMap, CACHE_TTL_MS, buf.byteLength * 2);
     } catch (err) {

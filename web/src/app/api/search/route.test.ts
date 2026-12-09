@@ -3,6 +3,14 @@ import { POST } from './route';
 import { SESSION_COOKIE, signSession } from '@/lib/auth';
 import type { SearchResponse, SearchStreamEvent, SourceConfig } from '@/lib/types';
 
+// 测试环境可能把 *.example.com 解析到 198.18/15 等保留段（公司 DNS/代理），
+// SSRF 校验会据此拒绝。上游 fetch 已被 mock，这里只需让 DNS 校验看到公网地址。
+vi.mock('node:dns/promises', () => ({
+  default: {
+    lookup: vi.fn(async () => [{ address: '93.184.216.34', family: 4 }]),
+  },
+}));
+
 /**
  * 聚合搜索接口单测：跨源聚合、同源去重、精确命中置顶、成人内容过滤、
  * 失败源不影响整体、SSRF 字面量拒绝。上游一律 mock fetch，无真实网络。

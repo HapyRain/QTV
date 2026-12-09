@@ -297,6 +297,20 @@ function stripLeadingDisc(content: string): string {
 }
 
 /**
+ * 是否存在「AES-128 但没有显式 IV」的密钥行。
+ * 这类流的分片 IV = EXT-X-MEDIA-SEQUENCE + 分片序号；剔除广告分片会让序号整体前移，
+ * 解密用错 IV 直接产出损坏数据。宁可不剥广告，也不能破坏解密。
+ */
+function hasImplicitIvAes(content: string): boolean {
+  for (const line of content.split('\n')) {
+    if (!line.startsWith('#EXT-X-KEY')) continue;
+    if (!/METHOD=AES-128/i.test(line)) continue;
+    if (!/IV=0[xX][0-9a-fA-F]+/i.test(line)) return true;
+  }
+  return false;
+}
+
+/**
  * 广告过滤总入口（播放 loader 与下载解析共用），按可靠度依次：
  * 1. URL 特征中插段（adjump 等，任意位置）；
  * 2. 长正片段之间的超短插入段（纯时长型中插广告）；
@@ -305,5 +319,7 @@ function stripLeadingDisc(content: string): string {
  */
 export function stripAdGroups(m3u8Content: string): string {
   if (!m3u8Content) return '';
+  // 隐式 IV 的加密流：剔除任一分片都会让后续 IV 错位，直接原样返回
+  if (hasImplicitIvAes(m3u8Content)) return m3u8Content;
   return stripLeadingDisc(stripLeadAdGroup(stripInterstitialAdGroups(stripMarkedAdGroups(m3u8Content))));
 }

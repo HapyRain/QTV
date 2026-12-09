@@ -9,6 +9,7 @@ import { createTapArbiter } from '@/lib/touch-gestures';
 import { ART_DEFAULT_CONTROL_HIDE_MS, TOUCH_CONTROL_HIDE_MS } from '@/lib/control-hide';
 import { attachVolumeBoost, type VolumeBoostHandle } from '@/lib/volume-boost';
 import { sendPlayerState } from './player-shell';
+import { isDesktopShell, setDesktopWindowFullscreen } from '@/lib/desktop';
 
 const STREAM_PROXY_PREFIX = '/api/live/stream';
 const STREAM_PROXY_BASE = '/api/live/stream?url=';
@@ -56,6 +57,8 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
   const hintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const volumeBoostRef = useRef<VolumeBoostHandle | null>(null);
   const volumeBoostSettingRef = useRef(volumeBoost);
+  /** 当前是否处于网页全屏（桌面壳需要据此在卸载时退出系统全屏） */
+  const wasFullscreenRef = useRef(false);
   volumeBoostSettingRef.current = volumeBoost;
 
   useEffect(() => {
@@ -84,8 +87,16 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
     let disposed = false;
     let destroyed = false;
     let nativeCleanup: (() => void) | null = null;
+    /**
+     * 引擎切换（HLS→原生/原生→代理）时 video 会先触发一次 error：
+     * 这不是最终失败，不能让全局 video:error 抢先把全屏错误遮罩盖上。
+     * 切引擎前置 true，等到真正播放成功再清掉。
+     */
+    let switchingEngine = false;
 
     const cleanupEngines = () => {
+      // 每次重建引擎都会引起一次 video error（src 被替换），标记为「切换中」
+      switchingEngine = true;
       hlsRef.current?.destroy();
       hlsRef.current = null;
       if (mpegtsRef.current) {
@@ -126,6 +137,13 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
 
     const setupHls = (video: HTMLVideoElement, mediaUrl: string, stage: 'direct' | 'proxy') => {
       cleanupEngines();
+      // iPhone WKWebView 没有 MSE（Hls.isSupported() === false），hls.js 起不来；
+      // 直接用系统 WebKit 的原生 HLS 解码，否则 iOS 端直播全黑。
+      if (!Hls.isSupported() && video.canPlayType('application/vnd.apple.mpegurl')) {
+        showHint('正在尝试系统解码播放...');
+        setupNative(video, mediaUrl, stage === 'direct', '该频道流暂不可用，请切换其他频道');
+        return;
+      }
       let liveNetRetryCount = 0;
       let mediaRecoverCount = 0;
       const hlsConfig: Partial<HlsConfig> = {
@@ -268,6 +286,8 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       });
     }
     const touchPointer = prefersTouchPointer();
+    // 桌面壳是无边框窗口：元素全屏 requestFullscreen() 永远 pending，必须走「网页全屏 + 系统全屏」
+    const desktopShell = isDesktopShell();
     if (touchPointer) Artplayer.CONTROL_HIDE_TIME = TOUCH_CONTROL_HIDE_MS;
 
     const art = new Artplayer({
@@ -281,7 +301,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       setting: false,
       playbackRate: false,
       aspectRatio: false,
-      fullscreen: true,
+      fullscreen: !desktopShell,
       fullscreenWeb: true,
       miniProgressBar: false,
       hotkey: false,
@@ -315,6 +335,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
     art.on('video:playing', () => {
       sendPlayerState({ paused: false });
       playbackStarted = true;
+      switchingEngine = false;
       setLoading(false);
       setShowPoster(false);
       setError('');
@@ -326,6 +347,8 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       sendPlayerState({ paused: true });
     });
     art.on('video:error', () => {
+      // 切换引擎的瞬间会先报一次 error，此时由 setupNative/setupHls 的回退链处理
+      if (switchingEngine) return;
       if (!mpegtsRef.current) setError('频道信号加载失败，请切换其他频道');
     });
     art.on('ready', () => {
@@ -335,6 +358,11 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       } catch { /* 忽略 */ }
     });
 
+    // 桌面壳里网页全屏要同步切系统全屏，否则画面只铺满内容区、窗口仍是普通大小
+    art.on('fullscreenWeb', (state: boolean) => {
+      wasFullscreenRef.current = state;
+      if (desktopShell) setDesktopWindowFullscreen(state);
+    });
     if (touchPointer) {
       art.on('fullscreen', (state: boolean) => {
         try {
@@ -426,9 +454,15 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
       volumeBoostRef.current?.dispose();
       volumeBoostRef.current = null;
       sendPlayerState({ paused: true });
+      // 只有确实处于全屏时才需要退出系统全屏。无条件调用 setFullScreen(false)
+      // 在 Electron 无边框窗口上会让窗口重算/缩小几何——切台、返回首页时窗口
+      // 变小并跑到左上角就是这么来的。注意必须在 art.destroy() 之前读状态。
+      const wasFullscreen = wasFullscreenRef.current;
       art.destroy();
       artRef.current = null;
       if (touchPointer) Artplayer.CONTROL_HIDE_TIME = ART_DEFAULT_CONTROL_HIDE_MS;
+      if (desktopShell && wasFullscreen) setDesktopWindowFullscreen(false);
+      wasFullscreenRef.current = false;
       destroyed = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -452,7 +486,7 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
         <div
           className="absolute inset-0 bg-black pointer-events-none"
           style={{
-            backgroundImage: 'url(/player-poster.png)',
+            backgroundImage: 'radial-gradient(68% 68% at 50% 44%, rgb(var(--c-accent) / 0.24), rgb(6 9 16 / 0.96) 76%)',
             backgroundSize: 'contain',
             backgroundPosition: 'center',
             backgroundRepeat: 'no-repeat',

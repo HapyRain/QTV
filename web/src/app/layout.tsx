@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
 import './desktop.css';
+import './holographic.css';
 import { Providers } from '@/components/providers';
 import { DesktopRuntime } from '@/components/desktop/desktop-runtime';
 
@@ -10,17 +11,13 @@ export const metadata: Metadata = {
     template: '%s - QTV',
   },
   description:
-    'QTV 是一个移动端影视与电视直播聚合播放器：多源聚合搜索、直播频道、离线缓存，全部在本机播放，无需注册。',
+    'QTV 是一个跨平台影视与电视直播聚合播放器：全息交互界面、多源聚合搜索、直播频道、离线缓存，全部在本机播放，无需注册。',
   applicationName: 'QTV',
-  // iOS「添加到主屏幕」全屏启动：不带这些字段时会残留 Safari 地址栏，独立 App 感弱。
-  // statusBarStyle=black-translucent 使状态栏透明覆盖页面——依赖 viewportFit=cover
-  // 与顶栏的 env(safe-area-inset-top) 内边距成套生效
   appleWebApp: {
     capable: true,
     title: 'QTV',
     statusBarStyle: 'black-translucent',
   },
-  // 移动端「电话/日期/地址」自动识别会把文本变蓝误触；关掉
   formatDetection: {
     telephone: false,
     date: false,
@@ -29,8 +26,6 @@ export const metadata: Metadata = {
     url: false,
   },
   manifest: '/manifest.webmanifest',
-  // QTV 图标：同一张 artwork 导出的多尺寸 + 根目录 favicon.ico 兜底。
-  // 只声明单张 512 时，抓取端只能拿大图缩放，小尺寸下易糊、看起来「没填满」。
   icons: {
     icon: [
       { url: '/favicon.ico', sizes: '48x48' },
@@ -43,29 +38,32 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#06080c',
+  // 与首屏默认（星晖白昼 --c-page #f5f3ee 的近似值）一致即可。
+  // 注意：桌面壳是真透明窗，页面首帧的底色会直接露出来，所以窗口显示时机
+  // 由主进程等 notifyBootFrame 控制（见 windows/main.mjs），这里只影响浏览器。
+  themeColor: '#f4f7ff',
   width: 'device-width',
   initialScale: 1,
-  // 铺满到刘海/灵动岛下方：不声明时 env(safe-area-inset-*) 恒为 0（规范行为），
-  // 现有与新增的安全区内边距都依赖它才生效；桌面端 inset 为 0，无视觉变化
   viewportFit: 'cover',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="zh-CN" suppressHydrationWarning>
+    <html lang="zh-CN" data-qtv-theme="gemini" suppressHydrationWarning>
       <head>
-        {/* 首屏前同步主题，避免亮暗闪烁 */}
+        {/* 首屏前同步四主题与亮暗类，默认采用「星晖白昼」浅色主题，零闪烁。
+            桌面形态判定必须与 desktop.ts 的 isDesktopShell() 一致：不能只看
+            window.QTVDesktop——preload 注入可能晚于首帧脚本，实测首帧时它为
+            undefined，导致 qtv-booting/透明规则都没挂上，启动会闪一块浅色底板。
+            因此补上 Electron UA 兜底。 */}
         <script
           dangerouslySetInnerHTML={{
             __html:
-              "(function(){try{var t=localStorage.getItem('libretv-theme')||'dark';var d=t==='dark'||(t==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);}catch(e){}})()",
+              "(function(){try{var d=document.documentElement;var v=localStorage.getItem('qtv-visual-theme')||'gemini';if(v!=='gemini'&&v!=='optical'&&v!=='liquid'&&v!=='precision')v='gemini';d.setAttribute('data-qtv-theme',v);d.classList.toggle('dark',v!=='gemini');var desk=(window.QTVDesktop&&window.QTVDesktop.isDesktop)||/Electron/i.test(navigator.userAgent||'');if(desk){d.classList.add('qtv-desktop');d.classList.add('qtv-preload');if(location.pathname==='/'&&!/[?&]s=/.test(location.search)){d.classList.add('qtv-booting');}setTimeout(function(){d.classList.remove('qtv-preload');d.classList.remove('qtv-booting');},6000);}}catch(e){}})()",
           }}
         />
       </head>
       <body>
-        {/* 桌面壳标记挂在 Providers 内：与其余客户端 provider 同一次挂载/卸载，
-            且不在 body 下多造一层游离的 client 边界（它对 DOM 的作用与位置无关） */}
         <Providers>
           {children}
           <DesktopRuntime />

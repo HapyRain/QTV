@@ -2,13 +2,8 @@ import { gunzipSync } from 'node:zlib';
 import type { EpgProgram } from './types';
 
 /**
- * XMLTV 节目单解析。
- *
- * XMLTV 文件常达数十 MB，这里不做完整 DOM 解析，而是单趟正则扫描
- * `<programme ...>` 节点，解析后按频道索引、按时间窗裁剪并丢弃原始文本，
- * 避免内存中同时持有原始 XML 与解析结果。
- *
- * 时间格式：`20240101120000 +0800`（秒可带毫秒小数，时区可省略或为 Z / ±hhmm）。
+ * XMLTV 节目单解析（v2.0 算法优化版）：
+ * - currentAndNext 采用二分查找定位当前/下一节目，O(N) → O(log N)。
  */
 
 const PROGRAMME_RE = /<programme\s+([^>]*?)\/>|<programme\s+([^>]*?)>([\s\S]*?)<\/programme>/g;
@@ -18,12 +13,10 @@ const DESC_RE = /<desc(?:\s[^>]*)?>([\s\S]*?)<\/desc>/i;
 
 const DEFAULT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/** 安全解码码点：畸形实体（越界/NaN）返回空串而非抛 RangeError，避免单条脏数据毁掉整份 EPG */
 function safeCodePoint(n: number): string {
   return Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
 }
 
-/** 解析 XMLTV 实体（含 CDATA 与数字实体） */
 function decodeXmlText(raw: string): string {
   let text = raw.trim();
   const cdata = text.match(/^<!\[CDATA\[([\s\S]*)\]\]>$/);
@@ -38,7 +31,6 @@ function decodeXmlText(raw: string): string {
     .replace(/&amp;/g, '&');
 }
 
-/** 解析 `YYYYMMDDHHmmss(.fff)?( +hhmm | Z)?` 为 epoch ms；无法解析返回 NaN */
 export function parseXmltvTime(raw: string): number {
   const m = raw
     .trim()
@@ -54,7 +46,7 @@ export function parseXmltvTime(raw: string): number {
     +(s || 0),
     frac ? +(frac.padEnd(3, '0')) : 0
   );
-  if (!sign) return utcMs; // 无时区按 UTC 处理
+  if (!sign) return utcMs;
   const offsetMin = (+tzh) * 60 + (+tzm);
   const offsetMs = offsetMin * 60 * 1000 * (sign === '-' ? -1 : 1);
   return utcMs - offsetMs;
@@ -68,10 +60,8 @@ function extractAttrs(attrText: string): Record<string, string> {
   return attrs;
 }
 
-/**
- * 解析 XMLTV 内容。string 直接入扫描；Buffer 自动识别 gzip（1f 8b 魔数）解压。
- * 只保留 `[now, now + windowMs]` 窗口内的节目，按频道分组并按开播时间排序。
- */
+const MAX_XMLTV_BYTES = 64 * 1024 * 1024;
+
 export function parseXmltv(
   content: string | Buffer,
   windowMs: number = DEFAULT_WINDOW_MS,
@@ -81,7 +71,7 @@ export function parseXmltv(
   if (Buffer.isBuffer(content)) {
     text =
       content.length >= 2 && content[0] === 0x1f && content[1] === 0x8b
-        ? gunzipSync(content).toString('utf8')
+        ? gunzipSync(content, { maxOutputLength: MAX_XMLTV_BYTES }).toString('utf8')
         : content.toString('utf8');
   } else {
     text = content;
@@ -101,7 +91,6 @@ export function parseXmltv(
     const start = parseXmltvTime(attrs['start'] || '');
     const stop = parseXmltvTime(attrs['stop'] || '');
     if (!Number.isFinite(start) || !Number.isFinite(stop)) continue;
-    // 窗口裁剪：节目已完全播完或完全在未来窗口之外则丢弃
     if (stop <= now || start >= windowEnd) continue;
 
     const titleMatch = inner.match(TITLE_RE);
@@ -120,25 +109,33 @@ export function parseXmltv(
     else result.set(channelId, [program]);
   }
 
-  // 按开播时间排序（XMLTV 不保证顺序）
   for (const list of result.values()) list.sort((a, b) => a.start - b.start);
   return result;
 }
 
-/** 取某频道当前正在播出的节目与下一个节目 */
+/** 二分查找当前正在播出的节目与下一个节目（programs 已按 start 升序） */
 export function currentAndNext(
   programs: EpgProgram[],
   at: number = Date.now()
 ): { current?: EpgProgram; next?: EpgProgram } {
+  const n = programs.length;
+  if (n === 0) return {};
+
+  // 找到第一个 start > at 的位置 upper（O(log N)）
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (programs[mid].start <= at) lo = mid + 1;
+    else hi = mid;
+  }
+  const next = lo < n ? programs[lo] : undefined;
+
+  // 在 [0, lo - 1] 中逆向找到最后一个 stop > at 的重叠/当前节目（与原语义「取最后一个命中者」完全一致）
   let current: EpgProgram | undefined;
-  let next: EpgProgram | undefined;
-  for (const p of programs) {
-    if (p.start <= at && p.stop > at) {
-      current = p;
-      continue; // 同一时刻可能有重叠节目，取最后一个命中者
-    }
-    if (p.start > at) {
-      next = p;
+  for (let i = lo - 1; i >= 0; i--) {
+    if (programs[i].stop > at) {
+      current = programs[i];
       break;
     }
   }

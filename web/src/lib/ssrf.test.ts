@@ -75,6 +75,15 @@ describe('DNS Rebinding & Connection SSRF Protection (#941)', () => {
   it(
     'a request to a public origin inside the protected scope must succeed',
     async (ctx) => {
+      // 受限网络/公司 DNS 可能把 example.com 解析到保留段（如 198.18/15），
+      // 那说明这里没有真实公网出口，按环境限制跳过而不是误报 SSRF 回归。
+      const resolved = await import('node:dns/promises')
+        .then((m) => m.default.lookup('example.com', { all: true }))
+        .catch(() => []);
+      if (resolved.some((r) => isPrivateIP(r.address))) {
+        ctx.skip();
+        return;
+      }
       let res: Response;
       try {
         res = await runWithSSRFProtection({ allowPrivate: false }, async () => {

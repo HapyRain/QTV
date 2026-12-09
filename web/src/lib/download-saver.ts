@@ -128,37 +128,50 @@ export function nativeSaveTarget(filename: string): SaveTarget {
     async close() {
       ensureOpen();
       opened = false;
+      // 槽位必须持到拿到最终落盘路径之后再释放：iOS 的 saveBegin() 会同步清空
+      // window.__QTV_LAST_SAVED_PATH__，若这里提前 release()，下一条任务一抢到
+      // 槽位就会清掉本任务还没轮询到的路径，导致成功保存被误报成「未写入任何数据」。
       try {
         if (!bridge.saveEnd()) throw new Error('保存到设备失败');
+        // 原生桥在 finish 之后才知道最终落盘位置：没有这个值前端就无法给出「播放/打开」入口。
+        // iOS 走 messageHandler（异步），路径要等原生处理完 end 再回写，而大文件在
+        // synchronize() 上可能耗掉几百毫秒；轮询窗口太短会把成功保存误判成失败并删文件。
+        // Android/Windows 是同步桥，第一次就能拿到。
+        savedPath = '';
+        for (let attempt = 0; attempt < 40; attempt++) {
+          try {
+            savedPath = bridge.getLastSavedPath?.() || '';
+          } catch {
+            savedPath = '';
+          }
+          if (savedPath) break;
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        // 三端都实现了 getLastSavedPath：end 之后仍为空说明原生写入失败（磁盘满/无权限），
+        // 不能把任务标成「已完成」并留下一个空文件入口。
+        if (typeof bridge.getLastSavedPath === 'function' && !savedPath) {
+          throw new Error('保存到设备失败（未写入任何数据）');
+        }
       } finally {
         release();
-      }
-      // 原生桥在 finish 之后才知道最终落盘位置：没有这个值前端就无法给出「播放/打开」入口。
-      // iOS 走 messageHandler（异步），路径要等原生处理完 end 再回写，因此这里短轮询一下；
-      // Android/Windows 是同步桥，第一次就能拿到。
-      savedPath = '';
-      for (let attempt = 0; attempt < 10; attempt++) {
-        try {
-          savedPath = bridge.getLastSavedPath?.() || '';
-        } catch {
-          savedPath = '';
-        }
-        if (savedPath) break;
-        await new Promise((resolve) => setTimeout(resolve, 30));
       }
     },
     getSavedPath() {
       return savedPath || null;
     },
     async abort() {
-      opened = false;
-      try {
-        bridge.saveAbort?.();
-      } catch {
-        /* 已关闭则忽略 */
-      } finally {
-        release();
+      // 只有真正持有槽位时才允许操作原生句柄：没抢到槽位的任务调用 abort()
+      // 会误关并删除另一个任务正在写入的文件。
+      const owned = nativeSessionOwner === owner;
+      if (opened && owned) {
+        try {
+          bridge.saveAbort?.();
+        } catch {
+          /* 已关闭则忽略 */
+        }
       }
+      opened = false;
+      release();
     },
   };
 }
@@ -170,7 +183,9 @@ function memoryTarget(filename: string, confirmOverBytes = 500 * 1024 * 1024): S
   const flush = () => {
     if (done) return;
     done = true;
-    const blob = new Blob(chunks.map((c) => c.buffer as ArrayBuffer));
+    // Blob 会按视图的 byteOffset/byteLength 读取；转成 c.buffer 会把整个底层
+    // ArrayBuffer（可能包含前一片的字节）写进文件。
+    const blob = new Blob(chunks as BlobPart[]);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

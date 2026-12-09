@@ -209,6 +209,25 @@ describe('订阅同步的 store 语义', () => {
     expect(store().liveSelectedUrls).toEqual([shared]);
     expect(store().liveFavorites).toContain(exclusive);
   });
+
+  it('删除订阅不能清空无关的直播源（手动源 + 其他订阅独占源）', () => {
+    const manual = 'https://live.example.com/manual.m3u';
+    const mine = 'https://live.example.com/a.m3u';
+    const other = 'https://live.example.com/b.m3u';
+    store().addLiveSubscription(manual, '手动');
+    store().applySubscriptionLive('https://a.example.com/list.json', [{ name: 'A 独占', url: mine }]);
+    store().applySubscriptionLive('https://b.example.com/list.json', [{ name: 'B 独占', url: other }]);
+    expect(store().liveSubscriptions).toHaveLength(3);
+
+    store().removeSubscription('https://a.example.com/list.json');
+    const urls = store().liveSubscriptions.map((s) => s.url).sort();
+    // 只有该订阅独占的 mine 被移除，手动源与其他订阅的源必须原样保留
+    expect(urls).toEqual([other, manual].sort());
+    expect(store().liveSubscriptions.find((s) => s.url === manual)?.fromSubscriptions).toEqual([]);
+    expect(store().liveSubscriptions.find((s) => s.url === other)?.fromSubscriptions).toEqual([
+      'https://b.example.com/list.json',
+    ]);
+  });
 });
 
 describe('可撤销删除与订阅同步状态', () => {

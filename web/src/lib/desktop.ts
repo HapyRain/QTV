@@ -74,3 +74,24 @@ export function useDesktopMode(): DesktopMode {
 
   return mode;
 }
+
+/**
+ * 是否运行在本机客户端壳内（Windows Electron / Android WebView / iOS WKWebView）。
+ * 纯 Web / Docker 部署不具备本地 `/api/player-state` 桥，返回 false。
+ */
+export function isNativeOrDesktopShell(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isDesktopShell()) return true;
+  const w = window as unknown as { QTV?: unknown; __QTV_IOS__?: unknown };
+  if (w.QTV || w.__QTV_IOS__) return true;
+  return /QTVApp\//i.test(navigator.userAgent || '');
+}
+
+/** React Hook 版本：首帧恒为 false，避免 SSR hydration 不匹配 */
+export function useNativeOrDesktopShell(): boolean {
+  const [nativeShell, setNativeShell] = useState(false);
+  useEffect(() => {
+    setNativeShell(isNativeOrDesktopShell());
+  }, []);
+  return nativeShell;
+}

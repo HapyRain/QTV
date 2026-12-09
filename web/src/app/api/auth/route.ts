@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { BodyTooLargeError, readJsonCapped } from '@/lib/api-guard';
 import { SESSION_COOKIE, checkRateLimit, sessionFromCookieHeader, signSession, checkPassword, clearRateLimit, isPasswordConfigured } from '@/lib/auth';
 
 export const runtime = 'nodejs';
@@ -11,7 +12,14 @@ export async function POST(req: Request) {
     );
   }
 
-  const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || req.headers.get('x-real-ip') || 'unknown';
+  // 取最右侧一跳：由反向代理追加的 XFF 里，第一个值可由客户端伪造，
+  // 用它做限流键等于没有限流（换一个值就能无限试密码）。
+  const xff = req.headers.get('x-forwarded-for');
+  const ip =
+    req.headers.get('cf-connecting-ip') ||
+    req.headers.get('x-real-ip') ||
+    (xff ? xff.split(',').pop()?.trim() : '') ||
+    'unknown';
   if (!checkRateLimit(ip)) {
     return NextResponse.json(
       { success: false, error: '尝试次数过多，请 10 分钟后再试' },
@@ -19,11 +27,18 @@ export async function POST(req: Request) {
     );
   }
 
+  const MAX_AUTH_BODY = 8 * 1024;
   let password = '';
   try {
-    const body = (await req.json()) as { password?: string };
+    const body = await readJsonCapped<{ password?: string }>(req, MAX_AUTH_BODY);
+    if (!body || typeof body !== 'object') {
+      return NextResponse.json({ success: false, error: '请求格式错误' }, { status: 400 });
+    }
     password = String(body.password ?? '');
-  } catch {
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      return NextResponse.json({ success: false, error: '请求体过大' }, { status: 413 });
+    }
     return NextResponse.json({ success: false, error: '请求格式错误' }, { status: 400 });
   }
 

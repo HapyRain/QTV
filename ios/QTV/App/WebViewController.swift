@@ -24,6 +24,9 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private var saveFileURL: URL?
     // 最近一次成功保存的绝对路径（保存后回写到页面 `window.__QTV_LAST_SAVED_PATH__`）
     private var lastSavedPath = ""
+    /// 本次保存实际写入字节数与失败标记：end 时必须据此判断是否真的成功
+    private var saveBytes = 0
+    private var saveWriteFailed = false
     // 系统预览/分享控制器必须由 self 强引用，否则菜单弹出后立刻被释放
     private var docInteractionController: UIDocumentInteractionController?
 
@@ -102,6 +105,9 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
           window.QTV = {
             saveBegin: function(name) {
               saveFailed = false;
+              // 同步清空上一次的保存位置：WKWebView 的原生回写是异步的，
+              // 若不清空，前端在第 2 次保存时轮询到的仍是上一集的路径。
+              window.__QTV_LAST_SAVED_PATH__ = '';
               try {
                 window.webkit.messageHandlers.qtvSave.postMessage({ action: 'begin', name: String(name || 'video.mp4') });
               } catch (e) { saveFailed = true; }
@@ -158,7 +164,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         wv.scrollView.showsHorizontalScrollIndicator = false
         wv.scrollView.contentInsetAdjustmentBehavior = .never
         wv.allowsBackForwardNavigationGestures = true
-        wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 QTVApp/1.0"
+        wv.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 QTVApp/2.0"
         wv.navigationDelegate = self
         wv.uiDelegate = self
 
@@ -315,28 +321,51 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
         switch action {
         case "begin":
             abortSaveLocked()
+            saveBytes = 0
+            saveWriteFailed = false
             let rawName = (body["name"] as? String) ?? "video.mp4"
             let safeName = rawName.replacingOccurrences(of: "[\\\\/:*?\"<>|]", with: "_", options: .regularExpression)
-            guard let downloadsDir = downloadsDirectory() else { break }
+            guard let downloadsDir = downloadsDirectory() else { saveWriteFailed = true; break }
             try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
             let targetURL = downloadsDir.appendingPathComponent(safeName.isEmpty ? "video.mp4" : safeName)
             FileManager.default.createFile(atPath: targetURL.path, contents: nil)
             saveFileURL = targetURL
             saveFileHandle = try? FileHandle(forWritingTo: targetURL)
+            if saveFileHandle == nil { saveWriteFailed = true }
 
         case "chunk":
-            if let b64 = body["data"] as? String,
-               let data = Data(base64Encoded: b64) {
-                try? saveFileHandle?.write(contentsOf: data)
+            if saveWriteFailed { break }
+            guard let b64 = body["data"] as? String,
+                  let data = Data(base64Encoded: b64),
+                  let handle = saveFileHandle else {
+                saveWriteFailed = true
+                break
+            }
+            do {
+                try handle.write(contentsOf: data)
+                saveBytes += data.count
+            } catch {
+                saveWriteFailed = true
             }
 
         case "end":
-            try? saveFileHandle?.synchronize()
-            try? saveFileHandle?.close()
+            // 落盘错误不能吞：磁盘满时 synchronize/close 会抛错，若继续按成功上报，
+            // 页面会拿到一个不可用/残缺的文件路径。这里把失败并入 ok 判定。
+            var closeFailed = false
+            do { try saveFileHandle?.synchronize() } catch { closeFailed = true }
+            do { try saveFileHandle?.close() } catch { closeFailed = true }
             saveFileHandle = nil
-            // 成功落盘才记录位置；没有活动保存（begin 失败/已 abort）时清空
-            lastSavedPath = saveFileURL?.path ?? ""
+            let target = saveFileURL
+            let ok = !closeFailed && !saveWriteFailed && saveBytes > 0
+                && (target.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
+            if !ok, let url = target {
+                try? FileManager.default.removeItem(at: url)
+            }
+            // 只有真的写满并落盘才记录位置；写失败/空文件明确回空，前端不会误报「已缓存」
+            lastSavedPath = ok ? (target?.path ?? "") : ""
             saveFileURL = nil
+            saveBytes = 0
+            saveWriteFailed = false
             syncLastSavedPathToJs()
 
         case "abort":
@@ -356,6 +385,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
             try? FileManager.default.removeItem(at: url)
         }
         saveFileURL = nil
+        saveBytes = 0
+        saveWriteFailed = false
     }
 
     // MARK: - 已保存文件的位置与会话内打开

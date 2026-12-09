@@ -65,6 +65,17 @@ object NetClient {
         return out.toByteArray()
     }
 
+    /** 派生带硬总死线的轻量客户端（共享同一连接池与调度器，零额外资源开销） */
+    private fun clientForDeadline(deadlineMs: Long): OkHttpClient {
+        val total = deadlineMs.coerceAtLeast(1_000L)
+        val conn = minOf(4_500L, total)
+        return client.newBuilder()
+            .connectTimeout(conn, TimeUnit.MILLISECONDS)
+            .readTimeout(total, TimeUnit.MILLISECONDS)
+            .callTimeout(total, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     fun getText(
         url: String,
         referer: String? = null,
@@ -75,7 +86,7 @@ object NetClient {
             val builder = Request.Builder().url(url).header("User-Agent", UA)
             builder.header("Referer", referer ?: originOf(url))
             builder.header("Accept", "*/*")
-            val call = client.newCall(builder.build())
+            val call = clientForDeadline(deadlineMs).newCall(builder.build())
             call.execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body ?: return null
@@ -100,13 +111,91 @@ object NetClient {
             val builder = Request.Builder().url(url).header("User-Agent", UA)
             builder.header("Referer", referer ?: originOf(url))
             builder.header("Accept", "*/*")
-            client.newCall(builder.build()).execute().use { resp ->
+            clientForDeadline(deadlineMs).newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val body = resp.body ?: return null
                 readCapped(body.byteStream(), maxBytes, deadlineMs)
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * 手动跟跳并逐跳校验的 GET 文本。
+     * 默认 `client` 会自动跟跳，重定向目标不会再次过 SSRF 校验；直播订阅 / EPG 必须用这个版本。
+     * @param isBlockedHop 返回 true 表示该跳目标主机应被拒绝
+     */
+    fun getTextFollowing(
+        url: String,
+        maxBytes: Int = DEFAULT_MAX_BYTES,
+        deadlineMs: Long = DEFAULT_DEADLINE_MS,
+        isBlockedHop: (host: String?) -> Boolean,
+    ): String? {
+        val (bytes, contentType) = fetchFollowing(url, maxBytes, deadlineMs, isBlockedHop) ?: return null
+        if (bytes.isEmpty()) return null
+        return decodeBytes(bytes, contentType)
+    }
+
+    /** 同 [getTextFollowing]，返回原始字节（EPG 等压缩/二进制内容用） */
+    fun getBytesFollowing(
+        url: String,
+        maxBytes: Int = DEFAULT_MAX_BYTES,
+        deadlineMs: Long = DEFAULT_DEADLINE_MS,
+        isBlockedHop: (host: String?) -> Boolean,
+    ): ByteArray? = fetchFollowing(url, maxBytes, deadlineMs, isBlockedHop)?.first
+
+    /**
+     * 逐跳拉取：每跳重新校验目标主机，整条重定向链共享一个总死线。
+     * 返回 (body, contentType)；被拒绝 / 超限 / 重定向过多时返回 null。
+     */
+    private fun fetchFollowing(
+        rawUrl: String,
+        maxBytes: Int,
+        deadlineMs: Long,
+        isBlockedHop: (host: String?) -> Boolean,
+    ): Pair<ByteArray, String?>? {
+        val deadline = System.currentTimeMillis() + deadlineMs
+        var current = rawUrl
+        var hops = 0
+        while (true) {
+            val parsed = try { java.net.URI(current) } catch (_: Exception) { return null }
+            val scheme = parsed.scheme?.lowercase()
+            if (scheme != "http" && scheme != "https") return null
+            if (isBlockedHop(parsed.host)) return null
+            val rem = (deadline - System.currentTimeMillis()).coerceAtLeast(500L)
+            val builder = Request.Builder().url(current)
+                .header("User-Agent", UA)
+                .header("Referer", originOf(current))
+                .header("Accept", "*/*")
+            val hopClient = client.newBuilder()
+                .followRedirects(false)
+                .connectTimeout(minOf(8_000L, rem), TimeUnit.MILLISECONDS)
+                .readTimeout(rem, TimeUnit.MILLISECONDS)
+                .callTimeout(rem, TimeUnit.MILLISECONDS)
+                .build()
+            try {
+                hopClient.newCall(builder.build()).execute().use { resp ->
+                    if (resp.code in 300..399 && hops < 5) {
+                        val location = resp.header("Location")
+                        if (location.isNullOrBlank()) return null
+                        val next = try {
+                            java.net.URI(current).resolve(location).toString()
+                        } catch (_: Exception) {
+                            return null
+                        }
+                        current = next
+                        hops += 1
+                        return@use
+                    }
+                    if (!resp.isSuccessful) return null
+                    val body = resp.body ?: return null
+                    val bytes = readCapped(body.byteStream(), maxBytes, rem)
+                    return Pair(bytes, resp.header("Content-Type"))
+                }
+            } catch (_: Exception) {
+                return null
+            }
         }
     }
 

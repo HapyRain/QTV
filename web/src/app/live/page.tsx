@@ -174,8 +174,16 @@ function LiveContent() {
   const logo = currentChannel?.logo;
   const isFavorite = currentChannel ? liveFavorites.includes(currentChannel.url) : false;
 
-  // 选中了频道时同样要等判定完成，否则 LivePlayer 会先按移动端挂载再重挂
-  if (desktopMode === 'pending' && currentUrl) {
+  // 播放页同样关闭毛玻璃：Windows 透明窗会禁用视频硬件叠加层，blur 会迫使每帧走软件合成
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.add('qtv-watching');
+    return () => root.classList.remove('qtv-watching');
+  }, []);
+
+  // 判定环境完成前一律渲染空壳（不只是选中频道时）：无参数进 /live 时若先挂
+  // 移动端频道列表再切桌面，会闪一下移动端布局并重复挂载播放器。
+  if (desktopMode === 'pending') {
     return <div className="min-h-[100dvh] bg-page" />;
   }
 
@@ -203,9 +211,9 @@ function LiveContent() {
   }
 
   return (
-    <div className="h-[100dvh] flex flex-col overflow-hidden bg-page pb-tabbar">
+    <div className="h-[100dvh] flex flex-col overflow-hidden bg-page">
       {/* 上半屏固定置顶：沉浸黑底安全区 + 16:9 播放器 + 紧凑控制栏 */}
-      <div className="shrink-0 bg-black safe-top border-b border-line/60">
+      <div className="relative z-[10] shrink-0 bg-black safe-top border-b border-line/60">
         <div className="relative aspect-video w-full max-w-3xl mx-auto bg-black overflow-hidden">
           {currentUrl ? (
             <LivePlayer
@@ -356,8 +364,8 @@ function LiveContent() {
         </div>
       </div>
 
-      {/* 下半屏：直接内嵌完整的虚拟滚动频道列表工作台或节目单 */}
-      <main className="flex-1 min-h-0 max-w-3xl w-full mx-auto flex flex-col overflow-hidden">
+      {/* 下半屏：直接内嵌完整的虚拟滚动频道列表工作台或节目单（底部留出掌心 Q 晶核安全区） */}
+      <main className="relative z-[10] flex-1 min-h-0 max-w-3xl w-full mx-auto flex flex-col overflow-hidden pb-[calc(76px_+_env(safe-area-inset-bottom))]">
         {panelMode === 'epg' && currentChannel ? (
           <div className="flex-1 overflow-y-auto scrollbar-thin p-4 space-y-3 animate-fade-in">
             <div className="flex items-center justify-between">

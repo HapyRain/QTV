@@ -117,11 +117,12 @@ export class StreamingTransmuxer {
           );
       this.initWritten = true;
       this.segmentCount += 1;
-      // 写入串行化：写失败暂存，下一次 pushAndTransmux 时抛出
-      this.writeChain = this.writeChain.then(() => this.writer?.write(data));
-      this.writeChain.catch((err) => {
-        this.writeError = err instanceof Error ? err : new Error(String(err));
-      });
+      // 写入串行化：错误在链内收口，避免 writeChain 永久 rejected 导致后续分片被静默丢弃
+      this.writeChain = this.writeChain
+        .then(() => this.writer?.write(data))
+        .catch((err) => {
+          this.writeError ??= err instanceof Error ? err : new Error(String(err));
+        });
     });
   }
 
@@ -149,7 +150,16 @@ export class StreamingTransmuxer {
   async finish(): Promise<void> {
     this.transmuxer.flush();
     await this.writeChain;
-    await this.writer?.close?.();
+    try {
+      await this.writer?.close?.();
+    } catch (err) {
+      this.writeError ??= err instanceof Error ? err : new Error(String(err));
+    }
+    if (this.writeError) {
+      const err = this.writeError;
+      this.writeError = undefined;
+      throw err;
+    }
   }
 
   async abort(): Promise<void> {

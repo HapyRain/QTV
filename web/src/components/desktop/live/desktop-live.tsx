@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { requestShowSettings } from '@/components/header';
 import { LiveChannelList, type LiveChannelItem } from '@/components/live-channel-list';
 import { LiveEpgPanel } from '@/components/live-epg-panel';
@@ -67,12 +67,13 @@ export function DesktopLive({
 
   const [panelMode, setPanelMode] = useState<'channels' | 'epg'>('channels');
   const [logoFailed, setLogoFailed] = useState(false);
+  useEffect(() => setLogoFailed(false), [currentChannel?.logo]);
 
   const isFavorite = currentChannel ? liveFavorites.includes(currentChannel.url) : false;
 
   return (
     <div className="desktop-main bg-page">
-      <div className="flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_340px]">
+      <div className="qtv-page-stage qtv-watch-stage-coupled relative z-[10] flex-1 min-h-0 grid grid-cols-[minmax(0,1fr)_340px]">
         {/* 左：频道信息条 + 16:9 直播播放器 */}
         <section className="flex flex-col min-w-0 min-h-0">
           <header className="h-12 shrink-0 flex items-center gap-3 px-4 bg-surface/70 border-b border-line/60">
@@ -175,7 +176,7 @@ export function DesktopLive({
                   volumeBoost={volumeBoost}
                 />
               ) : (
-                <div className="w-full h-full flex flex-col items-center justify-center gap-3 px-6 text-center bg-gradient-to-b from-[#0b1220] to-black">
+                <div className="w-full h-full flex flex-col items-center justify-center gap-3 px-6 text-center qtv-live-idle">
                   <div className="flex items-center gap-2 rounded-full bg-white/10 px-3 py-1">
                     <span className="live-dot" />
                     <span className="text-xs font-semibold text-white/90 tracking-wider">LIVE 导播工作台</span>
@@ -203,8 +204,9 @@ export function DesktopLive({
           </div>
         </section>
 
-        {/* 右：频道列表 / EPG 节目单 */}
-        <aside className="acrylic-modal border-l border-line/60 flex flex-col min-h-0">
+        {/* 右：频道列表 / EPG 节目单。这里紧挨视频，不能用 acrylic-modal 的 42px 实时模糊，
+            否则每帧视频都要重栅格化。用不透明度更高的实底面板即可。 */}
+        <aside className="bg-surface-raised/95 border-l border-line/60 flex flex-col min-h-0 shadow-2xl">
           <div className="shrink-0 px-3 h-10 flex items-center gap-2 border-b border-line/60">
             <span className="text-xs font-semibold text-content">
               {panelMode === 'epg' ? '电子节目单' : '频道列表'}

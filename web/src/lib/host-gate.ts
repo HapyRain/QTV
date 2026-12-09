@@ -21,6 +21,9 @@ export function hostOf(url: string): string {
   }
 }
 
+/** 名额满时的最长排队时间：超过就失败，避免请求永久挂起 */
+const WAIT_TIMEOUT_MS = 30_000;
+
 /** 取一个该 host 的在途名额，返回释放函数；名额满时排队等待 */
 export function acquireHostSlot(host: string): Promise<() => void> {
   let gate = hostGates.get(host);
@@ -29,8 +32,13 @@ export function acquireHostSlot(host: string): Promise<() => void> {
     hostGates.set(host, gate);
   }
   const g = gate;
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const take = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
       g.active++;
       resolve(() => {
         g.active--;
@@ -40,8 +48,19 @@ export function acquireHostSlot(host: string): Promise<() => void> {
         else if (g.active === 0) hostGates.delete(host);
       });
     };
-    if (g.active < PER_HOST_CONCURRENCY) take();
-    else g.waiters.push(take);
+    if (g.active < PER_HOST_CONCURRENCY) {
+      take();
+      return;
+    }
+    g.waiters.push(take);
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      const index = g.waiters.indexOf(take);
+      if (index >= 0) g.waiters.splice(index, 1);
+      if (g.active === 0 && g.waiters.length === 0) hostGates.delete(host);
+      reject(new Error('上游主机排队超时'));
+    }, WAIT_TIMEOUT_MS);
   });
 }
 

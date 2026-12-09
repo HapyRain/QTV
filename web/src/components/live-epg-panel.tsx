@@ -60,14 +60,24 @@ export function LiveEpgPanel({ epgUrl, tvgId }: { epgUrl?: string; tvgId?: strin
   }
 
   const data = epgQuery.data;
-  const current = data?.current;
-  const upcoming: EpgProgram[] = (data?.programs ?? []).filter((p) => p.start > now).slice(0, 5);
+  const programs = data?.programs ?? [];
+  // 跨节目时段时服务端返回的 current 已经过期：按本地时钟从完整节目表重新定位当前节目，
+  // 否则面板会一直卡在上一档、进度也不会刷新。
+  const current = programs.find((p) => now >= p.start && now < p.stop) ?? data?.current;
+  const upcoming: EpgProgram[] = programs.filter((p) => p.start > now).slice(0, 5);
 
-  const progress = current ? Math.min(100, Math.max(0, ((now - current.start) / (current.stop - current.start)) * 100)) : 0;
+  // 节目时段越界时 current 可能是上一档：此时应显示「暂无」而不是负数/NaN 进度
+  const currentEnded = Boolean(current && now >= current.stop);
+  // stop === start 的脏数据会让分母为 0，直接算出 NaN%
+  const span = current ? current.stop - current.start : 0;
+  const progress =
+    current && !currentEnded && span > 0
+      ? Math.min(100, Math.max(0, ((now - current.start) / span) * 100))
+      : 0;
 
   return (
     <div className="space-y-3">
-      {current ? (
+      {current && !currentEnded ? (
         <div className="bg-card border border-line rounded-lg p-3">
           <div className="flex items-center gap-2 mb-1.5">
             <span className="text-[10px] font-semibold text-danger bg-danger/10 px-1.5 py-0.5 rounded-full">

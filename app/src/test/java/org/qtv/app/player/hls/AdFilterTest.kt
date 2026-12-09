@@ -157,4 +157,33 @@ class AdFilterTest {
         assertFalse(out.contains("adjump"))
         assertTrue(out.contains("real.ts"))
     }
+
+    @Test
+    fun `隐式 IV 的 AES-128 加密流整份放过以防解密错位`() {
+        val m3u8 = listOf(
+            header.trim(),
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://a.com/k.key\"",
+            disc(),
+            seg("https://a.com/video/adjump/x1.ts", 5.0),
+            disc(),
+            seg("https://a.com/real.ts", 300.0),
+        ).joinToString("\n")
+        assertEquals(m3u8, AdFilter.stripAdGroups(m3u8))
+    }
+
+    @Test
+    fun `显式 IV 的 AES-128 加密流仍正常剔除广告并保留密钥`() {
+        val m3u8 = listOf(
+            header.trim(),
+            "#EXT-X-KEY:METHOD=AES-128,URI=\"https://a.com/k.key\",IV=0x00000000000000000000000000000001",
+            disc(),
+            seg("https://a.com/video/adjump/x1.ts", 5.0),
+            disc(),
+            seg("https://a.com/real.ts", 300.0),
+        ).joinToString("\n")
+        val out = AdFilter.stripAdGroups(m3u8)
+        assertTrue(out.contains("#EXT-X-KEY:METHOD=AES-128"))
+        assertFalse(out.contains("adjump"))
+        assertTrue(out.contains("real.ts"))
+    }
 }

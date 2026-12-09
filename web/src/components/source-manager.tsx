@@ -30,9 +30,11 @@ import { PERSIST_KEY } from '@/lib/persist-storage';
 import { api } from '@/lib/client-api';
 import { AUTO_REFRESH_MAX_FAIL_STREAK, syncSourceSubscription } from '@/lib/subscription-sync';
 import { describeParseStats } from '@/lib/tvbox-parser';
+import { ThemeSelector } from './holographic/theme-selector';
+import { useNativeOrDesktopShell } from '@/lib/desktop';
 
 type PrimaryTab = 'sources' | 'prefs' | 'data';
-type SecondaryTab = 'vod' | 'live' | 'subs' | 'playback' | 'image' | 'io';
+type SecondaryTab = 'vod' | 'live' | 'subs' | 'theme' | 'playback' | 'image' | 'io';
 
 const PRIMARY_TABS: { id: PrimaryTab; label: string; icon: IconName }[] = [
   { id: 'sources', label: '片源管理', icon: 'link' },
@@ -47,6 +49,7 @@ const SECONDARY_TABS: Record<PrimaryTab, { id: SecondaryTab; label: string }[]> 
     { id: 'subs', label: '聚合订阅' },
   ],
   prefs: [
+    { id: 'theme', label: '外观主题' },
     { id: 'playback', label: '播放与过滤' },
     { id: 'image', label: '海报加载' },
   ],
@@ -96,6 +99,17 @@ export function SourceManagerDrawer({ open, onClose, inline = false }: { open: b
     }
   }, [primary, secondary]);
 
+  // 抽屉常驻挂载（只在 open 上切换），只读一次 localStorage 会让「第二次带 tab 打开」
+  // 仍停在旧标签。改为每次收到打开事件时同步目标主标签。
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      const detail = (e as CustomEvent<PrimaryTab | undefined>).detail;
+      if (detail && SECONDARY_TABS[detail]) setPrimary(detail);
+    };
+    window.addEventListener('libretv:open-settings', onOpen);
+    return () => window.removeEventListener('libretv:open-settings', onOpen);
+  }, []);
+
   const current = secondary[primary];
 
   return (
@@ -124,6 +138,12 @@ export function SourceManagerDrawer({ open, onClose, inline = false }: { open: b
     >
       {current === 'vod' && <VodSourcesPanel />}
       {current === 'live' && <LiveSourceManager />}
+      {current === 'theme' && (
+        <div className="space-y-3">
+          <SectionTitle title="视觉主题风格" hint="四套主题即时生效，全端同步" />
+          <ThemeSelector compact />
+        </div>
+      )}
       {current === 'playback' && <PlaybackPanel />}
       {current === 'image' && <ImagePanel />}
       {current === 'subs' && <SourceSubscriptions />}
@@ -509,6 +529,7 @@ export function PlaybackPanel() {
   const store = useAppStore();
   const { toast } = useToast();
   const [clearMarksOpen, setClearMarksOpen] = useState(false);
+  const nativeShell = useNativeOrDesktopShell();
   const markCount = Object.keys(store.skipMarks).length;
   return (
     <section>
@@ -550,6 +571,14 @@ export function PlaybackPanel() {
           checked={store.yellowFilter}
           onChange={(v) => store.updateSettings({ yellowFilter: v })}
         />
+        {nativeShell && (
+          <ToggleRow
+            label="允许内网直播源"
+            description="仅放行局域网自建 IPTV（如 192.168.x.x / udpxy）的直播订阅、测活、节目单与播放流；点播代理及本机回环仍严格拦截。"
+            checked={store.liveAllowPrivate}
+            onChange={(v) => store.updateSettings({ liveAllowPrivate: v })}
+          />
+        )}
       </div>
 
       {markCount > 0 && (

@@ -156,7 +156,8 @@ function HistoryItem({ item }: { item: HistoryEntry }) {
     vodId: item.vodId,
     index: item.episodeIndex,
     title: item.title,
-    sourceUrl: source?.url,
+    // 源可能已被删除：此时用历史记录里存下的 sourceUrl 兜底，否则播放页会找不到该源
+    sourceUrl: source?.url ?? item.sourceUrl,
     detail: source?.detail,
   });
 

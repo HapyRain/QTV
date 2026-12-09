@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { guardRequest } from '@/lib/api-guard';
+import { BodyTooLargeError, guardRequest, readJsonCapped } from '@/lib/api-guard';
 import { checkUpstreamAllowed } from '@/lib/ssrf';
 import { fetchUpstream } from '@/lib/fetch-utils';
 import { parseSearchList } from '@/lib/cms-parser';
@@ -13,9 +13,12 @@ export async function POST(req: Request) {
 
   let url = '';
   try {
-    const body = (await req.json()) as { url?: string };
+    const body = await readJsonCapped<{ url?: string }>(req);
     url = (body.url || '').trim().replace(/\/+$/, '');
-  } catch {
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) {
+      return NextResponse.json({ error: '请求体过大' }, { status: 413 });
+    }
     return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
   }
   if (!/^https?:\/\//.test(url)) {

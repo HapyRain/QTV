@@ -64,6 +64,10 @@ if (!fs.existsSync(path.join(webDir, 'node_modules'))) {
   run('npm', ['install', '--no-audit', '--no-fund'], webDir);
 }
 fs.rmSync(buildDir, { recursive: true, force: true });
+// 每次都清掉 web/.next 增量缓存再复制：Next 的缓存按文件内容+turbo 指纹复用，
+// 曾经出现过「源码已改、next build 输出仍是旧 chunk」的情况，导致打出来的包
+// 里跑的是旧播放器代码（排查了很久才发现）。构建时长可接受，正确性优先。
+fs.rmSync(path.join(webDir, '.next'), { recursive: true, force: true });
 const skip = new Set(['node_modules', '.next', '.git']);
 fs.cpSync(webDir, buildDir, {
   recursive: true,

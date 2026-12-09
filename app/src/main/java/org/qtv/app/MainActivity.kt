@@ -147,7 +147,7 @@ class MainActivity : ComponentActivity() {
             allowContentAccess = false
             mediaPlaybackRequiresUserGesture = false   // 与网页版一致的自动播放
             cacheMode = WebSettings.LOAD_DEFAULT
-            userAgentString = "$userAgentString QTVApp/1.0"
+            userAgentString = "$userAgentString QTVApp/2.0"
         }
         // 页面滚动条在 WebView 里像网页控件：CSS 已隐藏，这里再兜底关掉 View 自己的滚动条绘制
         wv.isVerticalScrollBarEnabled = false

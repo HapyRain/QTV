@@ -60,9 +60,17 @@ export async function POST(req: Request) {
   const guarded = guardRequest(req);
   if (guarded) return guarded;
 
+  const declared = Number(req.headers.get('content-length') || 0);
+  if (declared > MAX_PUBLISH_BYTES) {
+    return NextResponse.json({ error: '请求体过大' }, { status: 413 });
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(await req.text());
+    const text = await req.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_PUBLISH_BYTES) {
+      return NextResponse.json({ error: '请求体过大' }, { status: 413 });
+    }
+    raw = JSON.parse(text);
   } catch {
     return NextResponse.json({ error: '请求内容不是合法 JSON' }, { status: 400 });
   }

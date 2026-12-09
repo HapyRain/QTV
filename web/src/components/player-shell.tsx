@@ -18,6 +18,7 @@ import { cn, formatTime } from '@/lib/utils';
 import { prefersTouchPointer } from '@/lib/touch-pointer';
 import { isDesktopShell, setDesktopWindowFullscreen } from '@/lib/desktop';
 import { createTapArbiter, decideGestureAxis } from '@/lib/touch-gestures';
+import { playbackTrace, sampleVideoState } from '@/lib/playback-trace';
 import {
   findActiveSegment,
   findCrossedEnding,
@@ -36,6 +37,14 @@ import {
 
 /** 片段时间统一保留 1 位小数：与面板展示保持一致，避免浮点尾巴 */
 const round1 = (v: number) => Math.round(v * 10) / 10;
+
+/**
+ * seek 后多久才恢复预取（毫秒）。这段时间留给 hls.js 抓取新位置的分片：
+ * Chromium 对同一 origin 只有 6 条 HTTP/1.1 连接，预取器一旦提前启动就会占满它们，
+ * 把 seek 分片的首字节拖到 hls.js 超时（表现为卡几秒到 10 秒）。
+ * 2s 足够拿下首个 seek 分片并起播，之后补缓存不会再有感知。
+ */
+const PREFETCH_AFTER_SEEK_DELAY_MS = 2000;
 
 /**
  * 播放器 → 原生桥（/api/player-state，本地 App 壳承接）：
@@ -154,6 +163,15 @@ interface PlayerShellProps {
   onNextEpisode?: () => void;
   hasPrevEpisode?: boolean;
   hasNextEpisode?: boolean;
+  /** 播放/暂停态变化（供桌面顶栏放映机做影院暗场/回亮联动） */
+  onPlayStateChange?: (playing: boolean) => void;
+  /** 全屏态变化（网页全屏 / 元素全屏），全屏时顶栏放映机自动隐去 */
+  onFullscreenChange?: (fullscreen: boolean) => void;
+  /**
+   * 延迟起播闸门：开光投影动效播放期间设为 true，HLS/MSE 照常提前建连、拉流、恢复进度并解出首帧，
+   * 等动效落幕切为 false 的那一拍再瞬间触发 video.play()，既连贯又给弱网争取缓冲时间。
+   */
+  deferPlay?: boolean;
 }
 
 export function PlayerShell({
@@ -182,6 +200,9 @@ export function PlayerShell({
   onNextEpisode,
   hasPrevEpisode,
   hasNextEpisode,
+  onPlayStateChange,
+  onFullscreenChange,
+  deferPlay = false,
 }: PlayerShellProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -215,6 +236,7 @@ export function PlayerShell({
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
     onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
+    onPlayStateChange, onFullscreenChange, deferPlay,
   });
   propsRef.current = {
     url, title, adFilter, autoplayNext, skipMark, autoSkipSegments, volumeBoost, miniProgressBar,
@@ -222,6 +244,7 @@ export function PlayerShell({
     episodeKey, nextUrl, nextEpisodeKey,
     getRestorePosition, onTimeUpdate, onEnded, onPause, onQuality, onRequestSwitchSource,
     onPrevEpisode, onNextEpisode, hasPrevEpisode, hasNextEpisode,
+    onPlayStateChange, onFullscreenChange, deferPlay,
   };
 
   /** 上报实测画质：多次上报取大值由调用方决定，这里只管把拿到的高度传出去 */
@@ -238,10 +261,20 @@ export function PlayerShell({
   const videoErrorRetryUsedRef = useRef(false);
   // 进度恢复每集只执行一次（MANIFEST_PARSED 可能因代理回退再次触发）
   const restoredRef = useRef(false);
+  // 开光投影动效期间资源已就绪、等待动效结束立刻 play() 的标记
+  const pendingDeferredPlayRef = useRef(false);
   // 某些 HLS 源在 MANIFEST_PARSED 时 duration 仍未就绪，延迟到媒体元数据可用后恢复
   const restoreCleanupRef = useRef<(() => void) | null>(null);
+  /** 原生 <video> error 监听的清理函数：换集/卸载时必须调用，避免跨集残留 */
+  const nativeErrCleanupRef = useRef<(() => void) | null>(null);
   // timeupdate 续跑预取的游标：必须按集清零，否则会沿用上一集的时间戳推迟首次续跑
   const lastPrefetchEnsureRef = useRef(0);
+  /** seek 后延迟恢复预取的定时器：让 hls.js 先把新位置分片抓下来再铺缓存 */
+  const prefetchResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 起播后延迟启动预取的定时器：同上，避免和首个缓冲窗口抢连接 */
+  const prefetchStartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 本集是否已经处理过第一次起播（用于只延迟一次预取启动） */
+  const initialPlayHandledRef = useRef(false);
   // setupHls 可能改走代理形式，video:error 重试要用最近一次的地址
   const currentMediaUrlRef = useRef(url);
   // 本集的恢复策略实例：跨直连/代理两级重建共享计数
@@ -276,19 +309,29 @@ export function PlayerShell({
       debug: false,
       enableWorker: true,
       backBufferLength: 90,
-      maxBufferLength: cacheEnabled ? 120 : 30,
-      maxMaxBufferLength: cacheEnabled ? 600 : 60,
-      maxBufferSize: (cacheEnabled ? 90 : 30) * 1000 * 1000,
+      // 缓存开启时的激进缓冲会和预取器一起抢同源连接（Chromium 对单个 origin 只有
+      // 6 条 HTTP/1.1 连接）。起播/seek 时新位置的分片排在预取请求后面，首字节被拖过
+      // hls.js 默认的 maxTimeToFirstByteMs(10s) → 卡整 10 秒再重试。因此缓存模式下
+      // 也把缓冲收敛到与普通模式接近的量级，空窗交给预取器按需补。
+      maxBufferLength: cacheEnabled ? 40 : 30,
+      maxMaxBufferLength: cacheEnabled ? 120 : 60,
+      maxBufferSize: (cacheEnabled ? 60 : 30) * 1000 * 1000,
       maxBufferHole: 0.5,
-      fragLoadingMaxRetry: 6,
-      fragLoadingRetryDelay: 1000,
-      manifestLoadingMaxRetry: 3,
-      manifestLoadingRetryDelay: 1000,
+      // 显式收敛首字节超时：默认 10s 会让「连接被占满」表现为卡整 10 秒且毫无提示。
+      // 降到 5s + 2 次零延迟重试，把最坏等待压到一半，并让上面的错误回调能及时介入。
+      fragLoadPolicy: {
+        default: {
+          maxTimeToFirstByteMs: 5000,
+          maxLoadTimeMs: 60000,
+          timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+          errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
+        },
+      },
       startLevel: -1,
       abrEwmaDefaultEstimate: 500_000,
       appendErrorMaxRetry: 5,
       // 组合 loader：广告过滤（blockAd 随设置）+ 片段缓存命中（cacheEnabled）
-      loader: createHlsLoader(Hls, { blockAd: p.adFilter }) as unknown as HlsConfig['loader'],
+      loader: createHlsLoader(Hls, { blockAd: p.adFilter, cache: cacheEnabled }) as unknown as HlsConfig['loader'],
     };
   };
 
@@ -309,6 +352,7 @@ export function PlayerShell({
             currentTime: 0,
             episodeKey: p.nextEpisodeKey,
             horizonSeconds: 420,
+            concurrency: 1,
           });
         }
       },
@@ -419,8 +463,11 @@ export function PlayerShell({
    * 注意：不销毁 ArtPlayer，只销毁并重建 hls，从而保留网页全屏等播放器状态。
    */
   const setupHls = (video: HTMLVideoElement, mediaUrl: string, allowProxyFallback: boolean) => {
+    playbackTrace?.reset(`setupHls ${mediaUrl.startsWith('/api/proxy') ? 'proxy' : 'direct'}`);
     restoreCleanupRef.current?.();
     restoreCleanupRef.current = null;
+    nativeErrCleanupRef.current?.();
+    nativeErrCleanupRef.current = null;
     hlsRef.current?.destroy();
     hlsRef.current = null;
     currentMediaUrlRef.current = mediaUrl;
@@ -438,17 +485,28 @@ export function PlayerShell({
       try {
         const saved = (await propsRef.current.getRestorePosition?.()) ?? 0;
         const currentDuration = artRef.current?.duration || video.duration || duration;
-        let prefetchAnchor = video.currentTime;
         if (saved > 10 && Number.isFinite(currentDuration) && saved < currentDuration - 2) {
           if (artRef.current) artRef.current.currentTime = saved;
-          prefetchAnchor = saved;
           showHint(`已从 ${formatTime(saved)} 继续播放`);
         }
         restoredRef.current = true;
         restoreCleanupRef.current?.();
         restoreCleanupRef.current = null;
-        ensurePrefetch(mediaUrl, prefetchAnchor);
-        video.play().catch(() => {});
+        playbackTrace?.mark('canplay→play()', {
+          restore: saved > 10 ? saved : 0,
+          readyState: video.readyState,
+          paused: video.paused,
+        });
+        // 开光投影动效尚未落幕时先按住 play()，此时分片与首帧已进入 MSE；等 deferPlay 放行即刻秒播
+        if (propsRef.current.deferPlay) {
+          pendingDeferredPlayRef.current = true;
+          return;
+        }
+        // 预取交给 video:playing 再启动，避免首片还在地面排队时先抢走本地代理连接
+        video.play().then(
+          () => playbackTrace?.mark('play() resolved'),
+          (err: unknown) => playbackTrace?.mark('play() REJECTED', { err: String(err) })
+        );
       } catch {
         // IndexedDB 读取失败时不阻塞播放，后续事件仍可再次尝试恢复。
       } finally {
@@ -476,9 +534,11 @@ export function PlayerShell({
         showHint('本地缓存播放失败，请换源或重新缓存');
       };
       video.addEventListener('error', onDirectErr);
+      nativeErrCleanupRef.current = () => video.removeEventListener('error', onDirectErr);
       video.src = mediaUrl;
       video.load();
-      video.play().catch(() => {});
+      if (propsRef.current.deferPlay) pendingDeferredPlayRef.current = true;
+      else video.play().catch(() => {});
       return;
     }
 
@@ -498,9 +558,11 @@ export function PlayerShell({
         }
       };
       video.addEventListener("error", onNativeErr);
+      nativeErrCleanupRef.current = () => video.removeEventListener("error", onNativeErr);
       video.src = targetSrc;
       video.load();
-      video.play().catch(() => {});
+      if (propsRef.current.deferPlay) pendingDeferredPlayRef.current = true;
+      else video.play().catch(() => {});
       return;
     }
 
@@ -510,6 +572,7 @@ export function PlayerShell({
     hls.attachMedia(video);
 
     hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      playbackTrace?.mark('MANIFEST_PARSED', { levels: hls.levels.length });
       recoveryRef.current?.markHealthy();
       // master playlist 的档位高度：多码率源在这里就能拿到上限
       const heights = hls.levels
@@ -520,7 +583,10 @@ export function PlayerShell({
       void restoreAndStart();
     });
     // 播放链路恢复（FRAG_LOADED / MANIFEST_PARSED）：静默窗外清零连续失败计数
-    hls.on(Hls.Events.FRAG_LOADED, () => recoveryRef.current?.markHealthy());
+    hls.on(Hls.Events.FRAG_LOADED, (_e, data) => {
+      playbackTrace?.mark('FRAG_LOADED', { sn: data.frag?.sn, bytes: data.frag?.stats?.loaded });
+      recoveryRef.current?.markHealthy();
+    });
     // 单码率源在 MANIFEST 阶段拿不到 height（清单尚未解析），这里补一次。
     // 注意 data.level 是档位下标，分辨率在 levelInfo 上
     hls.on(Hls.Events.LEVEL_LOADED, (_evt, data) => {
@@ -529,6 +595,7 @@ export function PlayerShell({
     });
     // 分片真正进入 MSE buffer 才算媒体恢复：此时视频轨可渲染，错误态可解除
     hls.on(Hls.Events.FRAG_BUFFERED, () => {
+      playbackTrace?.mark('FRAG_BUFFERED');
       mediaHealthyRef.current = true;
     });
 
@@ -571,6 +638,7 @@ export function PlayerShell({
             propsRef.current.onRequestSwitchSource?.(decision.reason);
           } else {
             setError(`视频加载失败，${message}，请尝试其他视频源`);
+            propsRef.current.onRequestSwitchSource?.(decision.reason);
           }
           break;
         }
@@ -585,7 +653,18 @@ export function PlayerShell({
     playbackStartedRef.current = false;
     videoErrorRetryUsedRef.current = false;
     restoredRef.current = false;
+    pendingDeferredPlayRef.current = false;
     lastPrefetchEnsureRef.current = 0;
+    // 换集等同于一次全新的起播流程：预取的延迟启动/恢复也要重来
+    initialPlayHandledRef.current = false;
+    if (prefetchResumeTimerRef.current) {
+      clearTimeout(prefetchResumeTimerRef.current);
+      prefetchResumeTimerRef.current = null;
+    }
+    if (prefetchStartTimerRef.current) {
+      clearTimeout(prefetchStartTimerRef.current);
+      prefetchStartTimerRef.current = null;
+    }
     // 跳过片段按集重置：上一集已处理过不意味新一集也处理过
     handledSegmentsRef.current.clear();
     suppressedAutoRef.current.clear();
@@ -596,6 +675,7 @@ export function PlayerShell({
     recoveryRef.current = new PlaybackRecovery();
     // 换集时清掉上一集的预取窗口，避免带宽被旧集占用
     getVideoPrefetcher().stop();
+    getNextEpisodePrefetcher().stop();
     setError('');
     setShowPoster(true);
     const art = artRef.current;
@@ -621,6 +701,7 @@ export function PlayerShell({
     playbackStartedRef.current = false;
     videoErrorRetryUsedRef.current = false;
     restoredRef.current = false;
+    pendingDeferredPlayRef.current = false;
     recoveryRef.current = new PlaybackRecovery();
     endedRef.current = false;
     handledSegmentsRef.current.clear();
@@ -634,7 +715,7 @@ export function PlayerShell({
       url: initialUrl,
       type: 'm3u8',
       volume: 0.8,
-      autoplay: true,
+      autoplay: !propsRef.current.deferPlay,
       pip: true,
       autoMini: true,
       screenshot: true,
@@ -694,6 +775,10 @@ export function PlayerShell({
     });
     artRef.current = art;
 
+    // ?diag=1 时每 500ms 采样一次视频真实状态（readyState/paused/buffered/seeking），
+    // 用于定位「首帧已出但播放头不推进」；生产未开启时是空操作。
+    const stopSample = sampleVideoState(art.video, 'vid', 500, 30_000);
+
     // 覆盖层宿主：挂进 $player，全屏（元素全屏 / fullscreenWeb）时随全屏子树一起渲染。
     // 放在 React 外层容器里的话，全屏后亮度/音量 HUD、快进提示、跳过按钮全都会消失。
     const overlayHost = document.createElement('div');
@@ -729,9 +814,13 @@ export function PlayerShell({
     renderSkipMarks();
     art.on('video:durationchange', renderSkipMarks);
     // 全屏切换 / 播放器尺寸变化会重建控件，色带随之被清掉，这里补一次重绘
-    art.on('fullscreen', renderSkipMarks);
+    art.on('fullscreen', (state: boolean) => {
+      renderSkipMarks();
+      propsRef.current.onFullscreenChange?.(Boolean(state));
+    });
     art.on('fullscreenWeb', (state: boolean) => {
       renderSkipMarks();
+      propsRef.current.onFullscreenChange?.(Boolean(state));
       // 网页全屏只铺满视口；桌面壳再把窗口本身切成系统全屏，才是真正的「全屏看片」
       if (desktopShell) setDesktopWindowFullscreen(state);
     });
@@ -826,6 +915,9 @@ export function PlayerShell({
     };
     art.on('video:loadedmetadata', reportVideoHeight);
     art.on('video:canplay', reportVideoHeight);
+    art.on('video:canplay', () => {
+      playbackTrace?.mark('video:canplay', { readyState: art.video?.readyState });
+    });
     // resize 不在 ArtPlayer 的视频事件转发表里，直接挂原生事件
     art.video?.addEventListener('resize', reportVideoHeight);
 
@@ -839,7 +931,12 @@ export function PlayerShell({
 
     art.on('video:playing', () => {
       // 原生桥：恢复播放 → 全屏沉浸（藏系统栏）
+      playbackTrace?.mark('video:playing', {
+        currentTime: Number(art.video?.currentTime?.toFixed(2)),
+        readyState: art.video?.readyState,
+      });
       sendPlayerState({ paused: false });
+      propsRef.current.onPlayStateChange?.(true);
       playbackStartedRef.current = true;
       setShowPoster(false);
       // 仅在媒体真正恢复（有分片进入 buffer）后清错误遮罩：
@@ -858,6 +955,8 @@ export function PlayerShell({
         return;
       }
       setError('视频播放失败，请尝试其他视频源');
+      propsRef.current.onPlayStateChange?.(false);
+      propsRef.current.onRequestSwitchSource?.('视频播放失败');
     });
     art.on('video:timeupdate', () => {
       const now = Date.now();
@@ -922,7 +1021,7 @@ export function PlayerShell({
       updateSkipPrompt(prompt);
     });
     art.on('video:seeked', () => {
-      ensurePrefetch(currentMediaUrlRef.current, art.currentTime);
+      playbackTrace?.mark('video:seeked', { currentTime: Number(art.currentTime?.toFixed(2)) });
       // seek 是用户主动行为：拉平采样基准，避免下一拍被误判为「连续越过片尾」。
       // 暂停中 seek 不会触发 timeupdate，这里也同步刷新按钮的显隐。
       const current = art.currentTime;
@@ -936,6 +1035,7 @@ export function PlayerShell({
     art.on('video:pause', () => {
       // 原生桥：全屏暂停时露出系统状态栏（App 壳承接；浏览器无副作用）
       sendPlayerState({ paused: true });
+      propsRef.current.onPlayStateChange?.(false);
       // 跳过片尾会主动 pause：此时已按「看完」处理，不能再把片尾位置写回进度
       if (!endedRef.current) propsRef.current.onPause?.(art.currentTime, art.duration);
       // 暂停 = 预取黄金窗口：解除限速并无限铺满整集（用户主动行为，带宽占用可接受）
@@ -943,14 +1043,54 @@ export function PlayerShell({
       getVideoPrefetcher().setThrottled(false);
       ensurePrefetch(currentMediaUrlRef.current, art.currentTime, 0);
     });
+    art.on('video:seeking', () => {
+      playbackTrace?.reset('seek');
+      playbackTrace?.mark('video:seeking', { target: Number(art.video?.currentTime?.toFixed(2)) });
+      // 拖动进度条时立即停止两条预取流：把同源连接让给这一跳的新分片。
+      // 同时**推迟**恢复：如果 seeked 后立刻重启预取，它会在 hls.js 抓到新位置分片
+      // 之前就把 6 条连接占满，首字节被拖过 5s/10s 就又是"卡住"。
+      getVideoPrefetcher().stop();
+      getNextEpisodePrefetcher().stop();
+      if (prefetchResumeTimerRef.current) {
+        clearTimeout(prefetchResumeTimerRef.current);
+        prefetchResumeTimerRef.current = null;
+      }
+      // 与「实测不卡顿」那版保持一致：seek 后固定 2 秒再恢复预取，让 hls.js 先把
+      // 新位置分片抓下来。不要改成等 video:playing——真卡住时该事件迟迟不来，
+      // 预取会一直停着，恢复时机反而更晚。
+      // 注意不传 horizonSeconds=0（那表示预取到片尾，会无上限拉完整集）。
+      prefetchResumeTimerRef.current = setTimeout(() => {
+        prefetchResumeTimerRef.current = null;
+        ensurePrefetch(currentMediaUrlRef.current, artRef.current?.currentTime ?? 0);
+      }, PREFETCH_AFTER_SEEK_DELAY_MS);
+    });
     art.on('video:waiting', () => {
-      // 卡顿：预取临时让出带宽给播放
+      playbackTrace?.mark('video:waiting', { currentTime: Number(art.video?.currentTime?.toFixed(2)) });
+      // 卡顿：两条预取都让出带宽给播放
       getVideoPrefetcher().setThrottled(true);
+      getNextEpisodePrefetcher().setThrottled(true);
     });
     art.on('video:playing', () => {
       getVideoPrefetcher().setThrottled(false);
+      getNextEpisodePrefetcher().setThrottled(false);
+      // 播放真正恢复后再补预取窗口；seek 后的那一次交给 seeking 的延迟计时器，
+      // 这里只处理非 seek 场景（暂停恢复 / 刚开始播）。
+      if (prefetchResumeTimerRef.current) return;
+      // 本集第一次起播：先让 hls.js 把当前缓冲窗口铺够，否则预取器会立刻抢走
+      // 同源连接，把后续分片首字节拖到超时——表现就是"起播也卡"。
+      if (!initialPlayHandledRef.current) {
+        initialPlayHandledRef.current = true;
+        if (prefetchStartTimerRef.current) clearTimeout(prefetchStartTimerRef.current);
+        prefetchStartTimerRef.current = setTimeout(() => {
+          prefetchStartTimerRef.current = null;
+          ensurePrefetch(currentMediaUrlRef.current, artRef.current?.currentTime ?? 0);
+        }, PREFETCH_AFTER_SEEK_DELAY_MS);
+        return;
+      }
+      ensurePrefetch(currentMediaUrlRef.current, art.currentTime);
     });
     art.on('video:ended', () => {
+      propsRef.current.onPlayStateChange?.(false);
       // finishBySkip 已经手动走过结束链路：这里不能重复触发 onEnded
       if (endedRef.current) return;
       endedRef.current = true;
@@ -1352,8 +1492,23 @@ export function PlayerShell({
       el?.removeEventListener('mousemove', showControlsOnPointerMove);
       el?.removeEventListener('mouseleave', hideControlsOnMouseLeave);
       if (controlHideTimer) clearTimeout(controlHideTimer);
+      stopSample();
+      // 卸载时清掉两班预取的延迟启动定时器，否则销毁后仍会尝试拉起预取
+      if (prefetchResumeTimerRef.current) {
+        clearTimeout(prefetchResumeTimerRef.current);
+        prefetchResumeTimerRef.current = null;
+      }
+      if (prefetchStartTimerRef.current) {
+        clearTimeout(prefetchStartTimerRef.current);
+        prefetchStartTimerRef.current = null;
+      }
       restoreCleanupRef.current?.();
       restoreCleanupRef.current = null;
+      // 换集/卸载都必须摘掉原生 <video> 的 error 监听：否则上一集的 onDirectErr /
+      // onNativeErr 会残留到下一集，新集报错时被旧监听抢着切回旧地址。
+      const cleanupNativeErr = nativeErrCleanupRef.current;
+      nativeErrCleanupRef.current = null;
+      cleanupNativeErr?.();
       // 先摘掉全屏覆盖层宿主，再销毁播放器（$player 被销毁后子节点已无意义）
       overlayHost.remove();
       setOverlayHost(null);
@@ -1362,6 +1517,14 @@ export function PlayerShell({
       hlsRef.current = null;
       recoveryRef.current?.dispose();
       getVideoPrefetcher().stop();
+      getNextEpisodePrefetcher().stop();
+      // 桌面壳：只有在确实处于全屏时才需要退出。
+      // 无条件调用 setFullScreen(false) 在 Electron 无边框窗口上有副作用：
+      // 未全屏时调用会让窗口退出最大化/重算 bounds，表现为"返回首页后窗口变小
+      // 并跑到左上角"。
+      if (desktopShell && (art.fullscreenWeb || art.fullscreen)) {
+        setDesktopWindowFullscreen(false);
+      }
       // 播放页可能仍持有读取接口：销毁前显式置空，避免「记录当前」读到已销毁实例
       propsRef.current.onPlayerApi?.(null);
       sendPlayerState({ paused: true }); // 卸载即视为停止播放，系统栏恢复
@@ -1447,6 +1610,18 @@ export function PlayerShell({
     renderSkipMarks();
   }, [skipMark]);
 
+  // —— 延迟起播放行：放映机开光动效结束那一拍，立刻把已预热的视频推入播放 ——
+  useEffect(() => {
+    if (deferPlay) return;
+    const video = artRef.current?.video as HTMLVideoElement | undefined;
+    if (!video || endedRef.current) return;
+    video.autoplay = true;
+    if (pendingDeferredPlayRef.current || (video.readyState >= 2 && video.paused)) {
+      pendingDeferredPlayRef.current = false;
+      video.play().catch(() => {});
+    }
+  }, [deferPlay]);
+
   // —— 换集：仅切换 HLS 源，不重建播放器（保留网页全屏等状态） ——
   const firstUrlRef = useRef(true);
   useEffect(() => {
@@ -1474,7 +1649,7 @@ export function PlayerShell({
         <div
           className="absolute inset-0 bg-black pointer-events-none"
           style={{
-            backgroundImage: 'url(/player-poster.png)',
+            backgroundImage: 'radial-gradient(68% 68% at 50% 44%, rgb(var(--c-accent) / 0.24), rgb(6 9 16 / 0.96) 76%)',
             backgroundSize: 'contain',
             backgroundPosition: 'center',
             backgroundRepeat: 'no-repeat',

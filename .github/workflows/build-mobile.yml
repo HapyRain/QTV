@@ -3,8 +3,12 @@ name: Build QTV (Android · iOS · Windows)
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build-web:
@@ -20,6 +24,9 @@ jobs:
       - name: Install frontend deps
         working-directory: web
         run: npm ci --no-audit --no-fund
+      - name: Lint
+        working-directory: web
+        run: npm run lint
       - name: Typecheck
         working-directory: web
         run: npm run typecheck
@@ -54,10 +61,16 @@ jobs:
           cache: 'gradle'
       - name: Unit tests + Assemble Debug APK
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
+      - name: Prepare named APK artifact
+        run: |
+          VERSION=$(node -p "require('./web/package.json').version")
+          mkdir -p dist-android
+          cp app/build/outputs/apk/debug/app-debug.apk "dist-android/QTV-${VERSION}-Android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: QTV-Android-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: dist-android/QTV-*-Android.apk
+          if-no-files-found: error
 
   build-ios:
     name: Build iOS (compile check)
@@ -112,5 +125,47 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: QTV-Windows-x64
-          path: windows/dist/*.exe
+          path: windows/dist/QTV-*-Windows-*.exe
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-android, build-ios, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: QTV-Android-APK
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: QTV-Windows-x64
+          path: release-assets
+      - name: Prepare release notes & SHA-256 checksums
+        run: |
+          mkdir -p release-flat
+          find release-assets -type f \( -name 'QTV-*.apk' -o -name 'QTV-*.exe' \) -exec cp {} release-flat/ \;
+          cd release-flat
+          sha256sum QTV-*.apk QTV-*.exe | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cd ..
+          NOTES="docs/RELEASE-${GITHUB_REF_NAME}.md"
+          if [ -f "$NOTES" ]; then
+            cp "$NOTES" release-notes.md
+          else
+            printf "QTV %s\n" "$GITHUB_REF_NAME" > release-notes.md
+          fi
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "QTV ${{ github.ref_name }}"
+          body_path: release-notes.md
+          fail_on_unmatched_files: true
+          files: |
+            release-flat/QTV-*.apk
+            release-flat/QTV-*.exe
+            release-flat/SHA256SUMS.txt

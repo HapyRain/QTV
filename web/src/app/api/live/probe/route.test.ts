@@ -18,6 +18,12 @@ const MEDIA = ['#EXTM3U', '#EXT-X-TARGETDURATION:6', '#EXTINF:6.0,', 'seg1.ts', 
 
 const HTML = '<!doctype html><html><body>error</body></html>';
 
+// 测活单测用 mock fetch，不产生真实网络；但 SSRF 校验仍会解析域名/判断内网，
+// 这里按直播部署的显式放行开关走（专测 SSRF 的用例会自行删除该变量）。
+beforeAll(() => {
+  process.env.LIVE_ALLOW_PRIVATE = '1';
+});
+
 function jsonRes(body: string, contentType: string, status = 200): Response {
   return new Response(body, { status, headers: { 'content-type': contentType } });
 }

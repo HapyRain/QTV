@@ -7,6 +7,7 @@ import { migrateSkipMarks, type SkipMark, type SkipSegment } from './skip-marks'
 import { isQualityEntryFresh, mergeQualityEntries, qualityKey } from './quality';
 import { clearLiveProbeResultsDb, loadLiveProbeResults, saveLiveProbeResults } from './db';
 import { PERSIST_KEY, createThrottledStorage, subscribePersistChanges } from './persist-storage';
+import { isNativeOrDesktopShell } from './desktop';
 
 /**
  * 全局设置（zustand + localStorage 持久化）。
@@ -47,6 +48,12 @@ export interface AppSettings {
   /** 用户是否在设置中主动选择过封面图加载方式；为 false 时部署者的 DEFAULT_IMAGE_MODE 默认值可生效 */
   imageProxyModeTouched: boolean;
   customImageProxy: string;
+  /**
+   * 本机客户端（Android / iOS / Windows）允许内网/局域网自建直播源（默认关闭）。
+   * 开启后仅放行 `/api/live/*` 的局域网私有网段（如 192.168.x.x / 10.x / udpxy），
+   * `/api/proxy`（点播/图片）与本机回环/云元数据仍严格拦截。
+   */
+  liveAllowPrivate: boolean;
 }
 
 /** 一次订阅同步导入的数量（点播 / 直播），用于列表内展示同步结果 */
@@ -362,6 +369,7 @@ export const useAppStore = create<AppState>()(
       imageProxyMode: 'direct',
       imageProxyModeTouched: false,
       customImageProxy: '',
+      liveAllowPrivate: false,
 
       addCustomApi: (api) => {
         const list = get().customAPIs;
@@ -443,20 +451,26 @@ export const useAppStore = create<AppState>()(
         const prefix = subKeyPrefix(url);
         // 多归属：删除订阅只移除自己的引用；仍被其他订阅共享的直播源保留，
         // 仅当没有任何订阅再引用时才移除条目（连同启用状态与最近观看，收藏始终保留）
-        const removedLive = get().liveSubscriptions
-          .filter((s) => s.fromSubscriptions.includes(url))
-          .map((s) => {
-            const rest = s.fromSubscriptions.filter((u) => u !== url);
-            return { entry: s, orphan: rest.length === 0, rest };
-          });
-        const orphanUrls = new Set(removedLive.filter((r) => r.orphan).map((r) => r.entry.url));
+        const owned = get().liveSubscriptions.filter((s) => s.fromSubscriptions.includes(url));
+        // 只移除「该订阅是唯一归属」的条目；其它条目（含手动源、其他订阅独占的源）原样保留。
+        // 之前这里用受影响条目整体覆盖 liveSubscriptions，会把无关的直播源全部清空。
+        const orphanUrls = new Set(
+          owned
+            .filter((s) => s.fromSubscriptions.every((u) => u === url))
+            .map((s) => s.url)
+        );
+        const nextLive = get()
+          .liveSubscriptions.filter((s) => !orphanUrls.has(s.url))
+          .map((s) =>
+            s.fromSubscriptions.includes(url)
+              ? { ...s, fromSubscriptions: s.fromSubscriptions.filter((u) => u !== url) }
+              : s
+          );
         set({
           subscriptions: get().subscriptions.filter((s) => s.url !== url),
           customAPIs: get().customAPIs.filter((a) => !keyBelongsToSubscription(a.key, prefix)),
           selectedKeys: get().selectedKeys.filter((k) => !keyBelongsToSubscription(k, prefix)),
-          liveSubscriptions: removedLive
-            .filter((r) => !r.orphan)
-            .map((r) => ({ ...r.entry, fromSubscriptions: r.rest })),
+          liveSubscriptions: nextLive,
           liveSelectedUrls: get().liveSelectedUrls.filter((u) => !orphanUrls.has(u)),
           // 收藏的频道是用户主动留下的，删除订阅时保留；其余残留状态一并清理
           liveRecent: get().liveRecent.filter((r) => !r.sourceUrl || !orphanUrls.has(r.sourceUrl)),
@@ -520,6 +534,7 @@ export const useAppStore = create<AppState>()(
         const keptCustom = get().customAPIs.filter(
           (a) => !keyBelongsToSubscription(a.key, prefix) && !subUrls.has(a.url.replace(/\/+$/, ''))
         );
+        const keptCustomKeys = new Set(keptCustom.map((a) => a.key));
         const prevOwned = get().customAPIs.filter((a) => keyBelongsToSubscription(a.key, prefix));
         // key 按序号重生成，勾选状态需按 url 对齐保留；用户停用的源不会被同步反复勾回
         const prevSelectedUrls = new Set(
@@ -541,7 +556,18 @@ export const useAppStore = create<AppState>()(
           .map((s) => s.key);
         set({
           customAPIs: [...keptCustom, ...incoming],
-          selectedKeys: [...get().selectedKeys.filter((k) => !keyBelongsToSubscription(k, prefix)), ...toSelect],
+          selectedKeys: Array.from(
+            new Set([
+              ...get().selectedKeys.filter((k) => {
+                if (keyBelongsToSubscription(k, prefix)) return false;
+                // 手动源因 URL 与订阅重复被删掉时，残留的 custom_N 也必须一起清掉，
+                // 否则 nextCustomKey 复用它时会被静默预选（可能还是成人源）
+                if (k.startsWith('custom_')) return keptCustomKeys.has(k);
+                return true;
+              }),
+              ...toSelect,
+            ])
+          ),
         });
         return incoming.length;
       },
@@ -605,7 +631,8 @@ export const useAppStore = create<AppState>()(
         const freshUrls = list.filter((s) => !seen.has(s.key)).map((s) => s.url);
         set({
           liveEnvSources: list,
-          liveEnvKeysSeen: [...get().liveEnvKeysSeen, ...list.map((s) => s.key)],
+          // 去重：只记录新出现的 key，否则每次启动同一条预置源都会被重复追加
+          liveEnvKeysSeen: [...new Set([...get().liveEnvKeysSeen, ...list.map((s) => s.key)])],
           liveSelectedUrls: [...get().liveSelectedUrls, ...freshUrls],
         });
       },
@@ -836,6 +863,9 @@ export const useAppStore = create<AppState>()(
         // DEFAULT_RECOMMEND_SOURCE / DEFAULT_IMAGE_MODE 默认值不再覆盖该用户的选择
         const touched = 'recommendSource' in patch;
         const imageTouched = 'imageProxyMode' in patch;
+        if ('liveAllowPrivate' in patch) {
+          syncNativeLiveAllowPrivate(Boolean(patch.liveAllowPrivate));
+        }
         // 打开成人内容过滤时，同步取消勾选所有成人源，避免两者并存
         if (patch.yellowFilter === true) {
           const adultKeys = new Set(
@@ -957,6 +987,7 @@ export const useAppStore = create<AppState>()(
         imageProxyMode: s.imageProxyMode,
         imageProxyModeTouched: s.imageProxyModeTouched,
         customImageProxy: s.customImageProxy,
+        liveAllowPrivate: s.liveAllowPrivate,
       }),
       // 同步 storage 会在模块加载时立即 rehydrate（早于 React hydration），
       // 一旦首屏渲染依赖持久化状态就会与 SSR 输出不一致。
@@ -966,12 +997,25 @@ export const useAppStore = create<AppState>()(
   )
 );
 
+/** 将「允许内网直播源」开关同步到本机客户端代理壳（纯 Web/Docker 部署不发送） */
+export function syncNativeLiveAllowPrivate(enabled: boolean): void {
+  if (!isNativeOrDesktopShell()) return;
+  try {
+    void fetch(`/api/player-state?liveAllowPrivate=${enabled ? '1' : '0'}`).catch(() => undefined);
+  } catch {
+    /* 忽略 */
+  }
+}
+
 const syncPersistSnapshot = (state: AppState) => {
   const { partialize, version } = useAppStore.persist.getOptions();
   if (partialize) persistStorage.syncSnapshot(partialize(state) as Record<string, unknown>, version);
 };
 syncPersistSnapshot(useAppStore.getState());
-useAppStore.persist.onFinishHydration(syncPersistSnapshot);
+useAppStore.persist.onFinishHydration((state) => {
+  syncPersistSnapshot(state);
+  syncNativeLiveAllowPrivate(state.liveAllowPrivate);
+});
 
 // rehydrate 直接替换内存中的持久化字段，不会触发 persist 的 setItem。
 // 首次恢复仍由 Providers 在挂载后执行，避免 SSR hydration 不一致。

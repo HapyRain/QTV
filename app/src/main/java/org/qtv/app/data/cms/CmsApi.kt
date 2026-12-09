@@ -31,10 +31,15 @@ object CmsApi {
     private val jsonLenient = Json { ignoreUnknownKeys = true; isLenient = true }
 
     /** GET {url}?ac=videolist&wd={wd}&pg={page} */
-    fun search(source: SourceConfig, wd: String, page: Int): Pair<List<SearchItem>, Int>? {
+    fun search(
+        source: SourceConfig,
+        wd: String,
+        page: Int,
+        deadlineMs: Long = SearchRepository.SOURCE_TIMEOUT_MS,
+    ): Pair<List<SearchItem>, Int>? {
         val sep = if (source.url.contains("?")) "&" else "?"
         val url = source.url + sep + "ac=videolist&wd=" + java.net.URLEncoder.encode(wd, "UTF-8") + "&pg=" + page
-        val (text, _) = NetClient.getText(url) ?: return null
+        val (text, _) = NetClient.getText(url, deadlineMs = deadlineMs) ?: return null
         val items = CmsParser.parseSearchList(text)
         val pagecount = parsePageCount(text) ?: 1
         return Pair(items, pagecount)

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { guardRequest } from '@/lib/api-guard';
+import { BodyTooLargeError, guardRequest, jsonError, readJsonCapped } from '@/lib/api-guard';
 import { getCache, setCache } from '@/lib/fetch-utils';
 import { withHostLimit } from '@/lib/host-gate';
 import { probeQuality } from '@/lib/quality-probe';
@@ -73,8 +73,9 @@ export async function POST(req: Request) {
 
   let body: QualityBody;
   try {
-    body = (await req.json()) as QualityBody;
-  } catch {
+    body = await readJsonCapped<QualityBody>(req);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) return jsonError('请求体过大', 413);
     return NextResponse.json({ error: '请求格式错误' }, { status: 400 });
   }
 

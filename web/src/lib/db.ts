@@ -109,12 +109,20 @@ export const MAX_SEARCH_HISTORY = 10;
 export async function upsertHistory(entry: Omit<HistoryEntry, 'id'>): Promise<void> {
   const id = `${entry.sourceKey}_${entry.vodId}`;
   const existing = await db.history.get(id);
+  // 换集后进度是另一集的：不能沿用上一集的 playbackPosition/duration，
+  // 否则「切到第 2 集不足 10s 就退出」会把第 1 集的进度套到第 2 集上。
+  const sameEpisode = existing?.episodeIndex === entry.episodeIndex;
   const merged: HistoryEntry = {
     ...existing,
     ...entry,
     id,
-    playbackPosition: entry.playbackPosition > 10 ? entry.playbackPosition : existing?.playbackPosition ?? 0,
-    duration: entry.duration || existing?.duration || 0,
+    playbackPosition:
+      entry.playbackPosition > 10
+        ? entry.playbackPosition
+        : sameEpisode
+          ? existing?.playbackPosition ?? 0
+          : 0,
+    duration: sameEpisode ? entry.duration || existing?.duration || 0 : entry.duration || 0,
     timestamp: Date.now(),
   };
   await db.history.put(merged);

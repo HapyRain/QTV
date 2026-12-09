@@ -12,14 +12,23 @@ struct SourceOutcome {
 /// Apple CMS HTTP 接口与多源并发聚合搜索（1:1 移植 `CmsApi.kt` + `SearchRepository.kt`）
 enum CmsApi {
 
-    static let sourceTimeoutMs = 10_000
-    static let maxPages = 5
+    /// 单源硬死线 6s（对齐 Android SearchRepository，避免死源/慢分页把整次搜索拖成 20s）
+    static let sourceTimeoutMs = 6_000
+    static let maxPages = 3
 
-    static func search(_ source: SourceConfig, wd: String, page: Int) -> (items: [SearchItem], pageCount: Int)? {
+    /// 查询值编码：`.urlQueryAllowed` 允许 & + = 等子分隔符，搜索词含这些字符会被截断，
+    /// 必须从字符集中剔除它们（保留 -._~ 与字母数字即可）。
+    private static func encodeQueryValue(_ raw: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: "&+=?#%")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
+
+    static func search(_ source: SourceConfig, wd: String, page: Int, deadlineMs: Int = sourceTimeoutMs) -> (items: [SearchItem], pageCount: Int)? {
         let sep = source.url.contains("?") ? "&" : "?"
-        let encodedWd = wd.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? wd
+        let encodedWd = encodeQueryValue(wd)
         let url = "\(source.url)\(sep)ac=videolist&wd=\(encodedWd)&pg=\(page)"
-        guard let (text, _) = NetClient.getText(url, deadlineMs: sourceTimeoutMs) else { return nil }
+        guard let (text, _) = NetClient.getText(url, deadlineMs: deadlineMs) else { return nil }
         let items = CmsParser.parseSearchList(text)
         let pageCount = parsePageCount(text) ?? 1
         return (items, pageCount)
@@ -27,7 +36,7 @@ enum CmsApi {
 
     static func detail(_ source: SourceConfig, id: String, deadlineMs: Int = NetClient.defaultDeadlineMs) -> VideoDetailResult? {
         let sep = source.url.contains("?") ? "&" : "?"
-        let encodedId = id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? id
+        let encodedId = encodeQueryValue(id)
         let url = "\(source.url)\(sep)ac=videolist&ids=\(encodedId)"
         guard let (text, _) = NetClient.getText(url, deadlineMs: deadlineMs) else { return nil }
         return CmsParser.parseDetail(text)
@@ -90,9 +99,10 @@ enum CmsApi {
 
     private static func searchOne(source: SourceConfig, wd: String, filterAdult: Bool) -> SourceOutcome {
         let t0 = Int64(Date().timeIntervalSince1970 * 1000)
-        guard let first = search(source, wd: wd, page: 1) else {
+        let firstBudget = min(5_000, sourceTimeoutMs)
+        guard let first = search(source, wd: wd, page: 1, deadlineMs: firstBudget) else {
             let ms = Int64(Date().timeIntervalSince1970 * 1000) - t0
-            let timedOut = ms >= Int64(sourceTimeoutMs - 500)
+            let timedOut = ms >= Int64(firstBudget - 400)
             return SourceOutcome(
                 source: source,
                 ok: false,
@@ -103,26 +113,33 @@ enum CmsApi {
             )
         }
         var allItems = first.items
+        var collected = allItems
         let totalPages = min(first.pageCount, maxPages)
-        if totalPages > 1 {
+        let elapsed = Int(Int64(Date().timeIntervalSince1970 * 1000) - t0)
+        let remaining = sourceTimeoutMs - elapsed
+        if totalPages > 1 && remaining >= 1_200 {
             let pageLock = NSLock()
             let pageGroup = DispatchGroup()
             for p in 2...totalPages {
                 pageGroup.enter()
                 DispatchQueue.global(qos: .userInitiated).async {
                     defer { pageGroup.leave() }
-                    if let res = search(source, wd: wd, page: p) {
+                    if let res = search(source, wd: wd, page: p, deadlineMs: remaining) {
                         pageLock.lock()
                         allItems.append(contentsOf: res.items)
                         pageLock.unlock()
                     }
                 }
             }
-            _ = pageGroup.wait(timeout: .now() + .milliseconds(sourceTimeoutMs))
+            _ = pageGroup.wait(timeout: .now() + .milliseconds(remaining))
+            // 超时后后台分页仍可能继续 append：读侧也加锁取快照，避免并发读写崩溃
+            pageLock.lock()
+            collected = allItems
+            pageLock.unlock()
         }
 
         var seenIds = Set<String>()
-        let unique = allItems.filter { seenIds.insert($0.vodId).inserted }
+        let unique = collected.filter { seenIds.insert($0.vodId).inserted }
         let adultFiltered = filterAdult ? CmsParser.filterAdultResults(unique) : unique
         let relevant = CmsParser.filterRelevantResults(adultFiltered, wd: wd)
         let ms = Int64(Date().timeIntervalSince1970 * 1000) - t0

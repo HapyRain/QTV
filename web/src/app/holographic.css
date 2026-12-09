@@ -1,0 +1,2174 @@
+/*
+ * QTV v2.0.0 全息放映核心视觉系统（四套原创主题 + 双端对称投影与底栏）
+ * 默认主题：星晖白昼（data-qtv-theme="gemini"）
+ */
+
+/* ---------- 四套主题全局语义变量覆盖（桌面高优先级 + 移动端统一） ---------- */
+html[data-qtv-theme='gemini'],
+html.qtv-desktop[data-qtv-theme='gemini'] {
+  --c-page: 244 247 255;
+  --c-surface: 255 255 255;
+  --c-surface-raised: 255 255 255;
+  --c-card: 255 255 255;
+  --c-chip: 234 240 252;
+  --c-hover: 224 233 250;
+  --c-line: 206 218 242;
+  --c-content: 20 26 38;
+  --c-muted: 80 92 116;
+  --c-faint: 122 135 160;
+  --c-accent: 66 133 244;
+  --c-accent-hover: 45 110 226;
+  --c-on-accent: 255 255 255;
+  --c-rating: 217 119 6;
+  --desk-radius: 20px;
+  --qtv-radius: 20px;
+  color-scheme: light;
+}
+html[data-qtv-theme='gemini'] body,
+html.qtv-desktop[data-qtv-theme='gemini'] body {
+  background-color: #eef4ff;
+  background-image:
+    radial-gradient(58% 52% at 18% 12%, rgb(147 197 253 / 0.45), transparent 64%),
+    radial-gradient(52% 48% at 84% 20%, rgb(216 180 254 / 0.36), transparent 62%),
+    radial-gradient(50% 45% at 68% 88%, rgb(253 230 138 / 0.34), transparent 62%);
+}
+
+html[data-qtv-theme='optical'],
+html.qtv-desktop[data-qtv-theme='optical'],
+html.qtv-desktop.dark[data-qtv-theme='optical'] {
+  --c-page: 8 8 11;
+  --c-surface: 16 15 19;
+  --c-surface-raised: 22 21 26;
+  --c-card: 18 17 21;
+  --c-chip: 30 28 33;
+  --c-hover: 42 39 45;
+  --c-line: 74 63 50;
+  --c-content: 247 244 238;
+  --c-muted: 170 162 148;
+  --c-faint: 116 110 99;
+  --c-accent: 242 179 94;
+  --c-accent-hover: 250 198 124;
+  --c-on-accent: 18 12 4;
+  --c-rating: 242 179 94;
+  --desk-radius: 16px;
+  --qtv-radius: 16px;
+  color-scheme: dark;
+}
+html[data-qtv-theme='optical'] body,
+html.qtv-desktop.dark[data-qtv-theme='optical'] body {
+  background-color: #08080b;
+  background-image:
+    radial-gradient(62% 46% at 50% -8%, rgb(242 179 94 / 0.12), transparent 62%),
+    radial-gradient(48% 42% at 88% 92%, rgb(147 197 253 / 0.06), transparent 60%);
+}
+
+html[data-qtv-theme='liquid'],
+html.qtv-desktop[data-qtv-theme='liquid'],
+html.qtv-desktop.dark[data-qtv-theme='liquid'] {
+  --c-page: 5 8 18;
+  --c-surface: 12 18 36;
+  --c-surface-raised: 18 26 48;
+  --c-card: 15 22 42;
+  --c-chip: 26 36 64;
+  --c-hover: 36 48 82;
+  --c-line: 58 80 124;
+  --c-content: 242 247 255;
+  --c-muted: 157 176 206;
+  --c-faint: 102 120 150;
+  --c-accent: 56 189 248;
+  --c-accent-hover: 125 211 252;
+  --c-on-accent: 4 16 28;
+  --c-rating: 125 211 252;
+  --desk-radius: 20px;
+  --qtv-radius: 20px;
+  color-scheme: dark;
+}
+html[data-qtv-theme='liquid'] body,
+html.qtv-desktop.dark[data-qtv-theme='liquid'] body {
+  background-color: #050812;
+  background-image:
+    radial-gradient(58% 48% at 18% 8%, rgb(56 189 248 / 0.14), transparent 62%),
+    radial-gradient(52% 44% at 84% 16%, rgb(168 85 247 / 0.14), transparent 60%),
+    radial-gradient(48% 40% at 62% 94%, rgb(244 114 182 / 0.1), transparent 60%);
+}
+
+html[data-qtv-theme='precision'],
+html.qtv-desktop[data-qtv-theme='precision'],
+html.qtv-desktop.dark[data-qtv-theme='precision'] {
+  --c-page: 12 13 16;
+  --c-surface: 18 20 24;
+  --c-surface-raised: 24 26 32;
+  --c-card: 20 22 27;
+  --c-chip: 32 35 42;
+  --c-hover: 44 48 58;
+  --c-line: 72 60 54;
+  --c-content: 242 243 245;
+  --c-muted: 152 156 166;
+  --c-faint: 98 102 112;
+  --c-accent: 255 90 31;
+  --c-accent-hover: 255 122 69;
+  --c-on-accent: 16 8 4;
+  --c-rating: 255 140 66;
+  --desk-radius: 8px;
+  --qtv-radius: 8px;
+  color-scheme: dark;
+}
+html[data-qtv-theme='precision'] body,
+html.qtv-desktop.dark[data-qtv-theme='precision'] body {
+  background-color: #0c0d10;
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.032) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* ---------- 60fps 双层 Canvas 定位 ---------- */
+.qtv-vfx-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+  mix-blend-mode: screen;
+}
+.qtv-vfx-fg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 24;
+  mix-blend-mode: screen;
+}
+html[data-qtv-theme='gemini'] .qtv-vfx-bg,
+html[data-qtv-theme='gemini'] .qtv-vfx-fg {
+  mix-blend-mode: normal;
+}
+
+/* ---------- Q 放映机核心与关键帧动效 ---------- */
+.qtv-q-orb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  transition: filter 850ms ease;
+}
+.qtv-q-orb.q-butterfly-perched {
+  filter: brightness(1.24) drop-shadow(0 0 22px rgb(var(--c-accent) / 0.72));
+}
+.qtv-q-orb.q-magma-pulse {
+  animation: qtvMagmaFlicker 1.85s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.qtv-q-actor.anim-boot-bounce .qtv-q-orb {
+  animation: qtvBootBounce 0.92s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.qtv-q-actor.anim-boot-spin .qtv-q-orb {
+  animation: qtvBootSpin 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.qtv-q-actor.anim-charge .qtv-q-orb {
+  animation: qtvChargeSpin 0.82s cubic-bezier(0.32, 0, 0.2, 1) both;
+}
+
+@keyframes qtvBootBounce {
+  0% { transform: translateY(-220px) scale(0.42); opacity: 0; }
+  44% { transform: translateY(14px) scale(1.1, 0.88); opacity: 1; }
+  66% { transform: translateY(-24px) scale(0.94, 1.06); }
+  84% { transform: translateY(4px) scale(1.02, 0.98); }
+  100% { transform: translateY(0) scale(1); }
+}
+@keyframes qtvBootSpin {
+  0% { transform: scale(1) rotate(0deg); }
+  48% { transform: scale(1.32) rotate(220deg); filter: brightness(1.35); }
+  100% { transform: scale(1) rotate(360deg); filter: brightness(1); }
+}
+@keyframes qtvChargeSpin {
+  0% { transform: scale(1) rotate(0deg); }
+  38% { transform: scale(0.82) rotate(160deg); filter: brightness(1.65); }
+  68% { transform: scale(1.18) rotate(320deg); filter: brightness(1.35); }
+  100% { transform: scale(1) rotate(360deg); filter: brightness(1); }
+}
+@keyframes qtvMagmaFlicker {
+  0% { transform: scale(1); filter: brightness(1); }
+  24% { transform: scale(1.12); filter: brightness(2.05) drop-shadow(0 0 28px #ff5a1f); }
+  56% { transform: scale(1.06); filter: brightness(1.75) drop-shadow(0 0 22px #ff7b3a); }
+  100% { transform: scale(1); filter: brightness(1); }
+}
+
+/* ---------- 移动端四主题悬浮底栏（对称双翼 + 中央 Q 底座） ---------- */
+.qtv-m-dock {
+  position: relative;
+  width: 100%;
+  max-width: 372px;
+  height: 66px;
+  padding: 5px 6px;
+  display: grid;
+  grid-template-columns: 1fr 1fr 82px 1fr 1fr;
+  align-items: center;
+  gap: 2px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.92);
+  backdrop-filter: blur(32px) saturate(1.9);
+  -webkit-backdrop-filter: blur(32px) saturate(1.9);
+  border: 1px solid rgb(var(--c-accent) / 0.22);
+  box-shadow: 0 16px 40px -8px rgb(48 72 132 / 0.2), inset 0 1px 0 rgb(255 255 255 / 0.96);
+  transition: all 300ms ease;
+}
+
+/* 二级页 3 项底栏：覆盖 5 列网格，避免 3 个按钮只占前 3 列 */
+.qtv-m-dock.qtv-m-dock-3 {
+  max-width: 360px;
+  height: 62px;
+  padding: 5px 8px;
+  grid-template-columns: repeat(3, 1fr);
+}
+.qtv-m-dock.qtv-m-dock-3 .qtv-m-dock-btn {
+  height: 48px;
+}
+html[data-qtv-theme='optical'] .qtv-m-dock {
+  border-radius: 22px;
+  background: linear-gradient(180deg, rgb(22 20 24 / 0.9), rgb(11 10 14 / 0.95));
+  border-color: rgb(242 179 94 / 0.3);
+  box-shadow: 0 20px 48px rgb(0 0 0 / 0.68), inset 0 1px 0 rgb(255 238 204 / 0.16);
+}
+html[data-qtv-theme='liquid'] .qtv-m-dock {
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgb(16 26 52 / 0.8), rgb(24 18 48 / 0.8));
+  border-color: rgb(125 211 252 / 0.35);
+  box-shadow: 0 20px 52px rgb(4 10 28 / 0.72), inset 0 1px 0 rgb(255 255 255 / 0.22);
+}
+html[data-qtv-theme='precision'] .qtv-m-dock {
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgb(24 26 31 / 0.95), rgb(14 15 19 / 0.97));
+  border-color: rgb(255 90 31 / 0.42);
+  box-shadow: 0 18px 44px rgb(0 0 0 / 0.75), inset 0 1px 0 rgb(255 255 255 / 0.08);
+}
+
+.qtv-m-dock-btn {
+  position: relative;
+  height: 52px;
+  border-radius: 999px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  color: rgb(var(--c-muted));
+  transition: all 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-qtv-theme='optical'] .qtv-m-dock-btn { border-radius: 16px; }
+html[data-qtv-theme='precision'] .qtv-m-dock-btn { border-radius: 5px; font-family: ui-monospace, Menlo, monospace; }
+.qtv-m-dock-btn.active {
+  color: rgb(var(--c-accent));
+  background: rgb(var(--c-accent) / 0.16);
+}
+.qtv-m-dock-btn::after {
+  content: '';
+  position: absolute;
+  bottom: 3px;
+  left: 50%;
+  transform: translateX(-50%) scaleX(0);
+  width: 16px;
+  height: 2.5px;
+  border-radius: 99px;
+  background: rgb(var(--c-accent));
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.qtv-m-dock-btn.active::after {
+  transform: translateX(-50%) scaleX(1);
+}
+html[data-qtv-theme='precision'] .qtv-m-dock-btn::after {
+  bottom: auto;
+  top: 3px;
+  width: 12px;
+  border-radius: 1px;
+}
+
+/* 移动端高速非线性下冲落座（280ms） */
+.qtv-m-q-actor {
+  position: absolute;
+  left: 50%;
+  top: 37%;
+  transform: translate(-50%, -50%);
+  z-index: 38;
+  touch-action: none;
+  transition: top 620ms cubic-bezier(0.22, 1, 0.36, 1), left 620ms cubic-bezier(0.22, 1, 0.36, 1), transform 620ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.qtv-m-q-actor button {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.qtv-m-q-actor.docked {
+  /* 底栏底边距 10px + 半高 33px = 43px，缩放 0.49 (38px) 与底部 MobileProjector 1:1 像素对接 */
+  top: calc(100% - 43px - env(safe-area-inset-bottom, 0px));
+  transform: translate(-50%, -50%) scale(0.49);
+  transition: top 280ms cubic-bezier(0.68, 0, 0.22, 1), left 280ms cubic-bezier(0.68, 0, 0.22, 1), transform 280ms cubic-bezier(0.68, 0, 0.22, 1);
+}
+
+/* 雷达源就绪微标 */
+.qtv-src-radar {
+  position: relative;
+  width: 10px;
+  height: 10px;
+  display: inline-grid;
+  place-items: center;
+}
+.qtv-src-radar i {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  animation: qtvRadar 2.4s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+@keyframes qtvRadar {
+  0% { transform: scale(0.6); opacity: 0.9; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+
+/* ---------- 透明窗口启动期（Windows 居中 Q 独立弹跳入场） ---------- */
+html.qtv-booting,
+html.qtv-booting body {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+/* 启动动画阶段只留中央 Q：顶栏（窗口控制/导航）、抽屉触发器、底部状态栏全部淡出，
+   避免"按钮先冒出来、Q 才弹跳"的顺序错乱。动画结束后由组件移除该类名。
+   用 html 级类名是因为 <Header> 与首页舞台是兄弟节点，无法靠后代选择器覆盖。 */
+html.qtv-boot-ui-hidden .desktop-titlebar,
+html.qtv-boot-ui-hidden .qtv-titlebar-zen,
+html.qtv-boot-ui-hidden .qtv-booting-stage [data-boot-hide] {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+html.qtv-boot-ui-hidden .desktop-titlebar,
+html.qtv-boot-ui-hidden .qtv-titlebar-zen {
+  transition: opacity 420ms ease;
+}
+
+/* 首帧前隐藏 SSR 的移动端结构，等客户端确认桌面形态并完成首帧后再揭示。
+   内联脚本同时设了 6s 兜底，避免 hydration 异常时整页一直不可见。 */
+html.qtv-preload,
+html.qtv-preload body {
+  background: transparent !important;
+  background-image: none !important;
+}
+html.qtv-preload body {
+  visibility: hidden;
+}
+
+/* 精密仪光主题 40px 校准网格底纹 */
+html[data-qtv-theme='precision'] body {
+  background-color: #0c0d10;
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.035) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* 移动端与通用 Q 放映机弹跳/旋转直挂类 */
+.qtv-boot-in {
+  animation: qtvBootBounce 0.92s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+.qtv-spin {
+  animation: qtvBootSpin 0.8s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* ============================================================================
+ * QTV v2.0.0 全分页四主题视觉统一层 + 弹簧触感与页面入场动效
+ * ============================================================================ */
+
+/* 1. 卡片材质与圆角随主题自动适配（覆盖桌面 .desk-card 与移动端 .card） */
+html[data-qtv-theme='gemini'] .card,
+html.qtv-desktop[data-qtv-theme='gemini'] .desk-card {
+  background: rgb(255 255 255 / 0.84);
+  backdrop-filter: blur(22px) saturate(1.65);
+  -webkit-backdrop-filter: blur(22px) saturate(1.65);
+  border-color: rgb(66 133 244 / 0.16);
+  border-radius: var(--qtv-radius);
+  box-shadow: 0 12px 32px -12px rgb(48 72 132 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.95);
+}
+
+html[data-qtv-theme='optical'] .card,
+html.qtv-desktop.dark[data-qtv-theme='optical'] .desk-card {
+  background: linear-gradient(180deg, rgb(24 22 27 / 0.88), rgb(14 13 17 / 0.94));
+  border-color: rgb(242 179 94 / 0.18);
+  border-radius: var(--qtv-radius);
+  box-shadow: 0 16px 38px -16px rgb(0 0 0 / 0.78), inset 0 1px 0 rgb(255 236 200 / 0.08);
+}
+
+html[data-qtv-theme='liquid'] .card,
+html.qtv-desktop.dark[data-qtv-theme='liquid'] .desk-card {
+  background: linear-gradient(145deg, rgb(18 28 56 / 0.76), rgb(12 18 38 / 0.86));
+  backdrop-filter: blur(24px) saturate(1.7);
+  -webkit-backdrop-filter: blur(24px) saturate(1.7);
+  border-color: rgb(125 211 252 / 0.22);
+  border-radius: var(--qtv-radius);
+  box-shadow: 0 18px 44px -16px rgb(4 10 28 / 0.78), inset 0 1px 0 rgb(255 255 255 / 0.14);
+}
+
+html[data-qtv-theme='precision'] .card,
+html.qtv-desktop.dark[data-qtv-theme='precision'] .desk-card {
+  background: linear-gradient(180deg, rgb(24 26 32 / 0.94), rgb(17 19 24 / 0.96));
+  border-color: rgb(255 90 31 / 0.24);
+  border-radius: 8px;
+  box-shadow: 0 12px 30px -14px rgb(0 0 0 / 0.82), inset 0 1px 0 rgb(255 255 255 / 0.06);
+}
+
+/* 精密仪光主题：按钮、胶囊与分段控件同步收紧为工业倒角 */
+html[data-qtv-theme='precision'] .btn-primary,
+html[data-qtv-theme='precision'] .btn-ghost,
+html[data-qtv-theme='precision'] .desk-btn,
+html[data-qtv-theme='precision'] .desk-seg,
+html[data-qtv-theme='precision'] .chip,
+html[data-qtv-theme='precision'] .spatial-card {
+  border-radius: 7px !important;
+}
+
+/* 2. 主按钮四主题专属光学渐变 + 扫光悬停 + 弹簧按压 */
+.btn-primary,
+html.qtv-desktop .desk-btn-primary {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1.15, 0.36, 1),
+    box-shadow 240ms ease,
+    filter 200ms ease;
+}
+.btn-primary::after,
+html.qtv-desktop .desk-btn-primary::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, transparent 25%, rgb(255 255 255 / 0.28) 50%, transparent 75%);
+  transform: translateX(-120%);
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.btn-primary:hover::after,
+html.qtv-desktop .desk-btn-primary:hover::after {
+  transform: translateX(120%);
+}
+.btn-primary:hover,
+html.qtv-desktop .desk-btn-primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px -8px rgb(var(--c-accent) / 0.52);
+}
+.btn-primary:active,
+html.qtv-desktop .desk-btn-primary:active {
+  transform: translateY(0.5px) scale(0.96);
+  transition-duration: 90ms;
+}
+
+html[data-qtv-theme='gemini'] .btn-primary,
+html.qtv-desktop[data-qtv-theme='gemini'] .desk-btn-primary {
+  background: linear-gradient(135deg, #4285f4, #6366f1);
+  color: #ffffff;
+}
+html[data-qtv-theme='optical'] .btn-primary,
+html.qtv-desktop[data-qtv-theme='optical'] .desk-btn-primary {
+  background: linear-gradient(135deg, #f5be6b, #df9636);
+  color: #160f04;
+}
+html[data-qtv-theme='liquid'] .btn-primary,
+html.qtv-desktop[data-qtv-theme='liquid'] .desk-btn-primary {
+  background: linear-gradient(135deg, #38bdf8, #818cf8);
+  color: #04101c;
+}
+html[data-qtv-theme='precision'] .btn-primary,
+html.qtv-desktop[data-qtv-theme='precision'] .desk-btn-primary {
+  background: linear-gradient(135deg, #ff642b, #e8470e);
+  color: #160904;
+}
+
+/* 3. 全局触感反馈（pressable / 海报卡 / 列表行） */
+.pressable {
+  transition:
+    transform 240ms cubic-bezier(0.22, 1.15, 0.36, 1),
+    background-color 180ms ease,
+    border-color 200ms ease,
+    box-shadow 220ms ease,
+    color 180ms ease;
+}
+.pressable:active {
+  transform: scale(0.965);
+  transition-duration: 85ms;
+}
+.spatial-card {
+  transition:
+    transform 300ms cubic-bezier(0.22, 1.12, 0.36, 1),
+    box-shadow 280ms ease,
+    border-color 240ms ease;
+}
+.spatial-card:hover {
+  transform: translateY(-4px) scale(1.015);
+  border-color: rgb(var(--c-accent) / 0.55);
+  box-shadow: 0 18px 36px -14px rgb(var(--c-accent) / 0.32);
+}
+.spatial-card:active {
+  transform: translateY(-1px) scale(0.975);
+  transition-duration: 90ms;
+}
+
+/* 4. 直播空闲态影院背景随主题融合（避免星晖白昼下突兀黑块） */
+.qtv-live-idle {
+  background: radial-gradient(75% 75% at 50% 28%, rgb(var(--c-accent) / 0.22), rgb(8 10 18 / 0.96) 72%);
+}
+html[data-qtv-theme='gemini'] .qtv-live-idle {
+  background: radial-gradient(78% 72% at 50% 24%, rgb(66 133 244 / 0.22), rgb(24 34 58 / 0.92) 76%);
+}
+
+/* 5. 统一丝滑页面与面板入场动效 */
+@keyframes qtvPageEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.988);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.qtv-page-in {
+  animation: qtvPageEnter 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes qtvPanelEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.qtv-panel-enter {
+  animation: qtvPanelEnter 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 6. 主题化弹窗与抽屉遮罩（浅色主题柔和毛玻璃，深色主题电影暗房） */
+html[data-qtv-theme='gemini'] [role='dialog'] {
+  --tw-bg-opacity: 1;
+}
+
+/* ============================================================================
+ * QTV v2.0.0 重构左上角高对比悬浮抽屉 + 3D 空间展台 + 局部聚焦锁源动效
+ * ============================================================================ */
+.qtv-drawer-panel {
+  background: rgb(var(--c-surface-raised) / 0.96);
+  backdrop-filter: blur(28px) saturate(1.75);
+  -webkit-backdrop-filter: blur(28px) saturate(1.75);
+  border: 1px solid rgb(var(--c-line) / 0.78);
+  border-radius: var(--qtv-radius, 20px);
+  box-shadow: 0 28px 64px -16px rgb(0 0 0 / 0.34), inset 0 1px 0 rgb(255 255 255 / 0.14);
+}
+html[data-qtv-theme='gemini'] .qtv-drawer-panel {
+  background: rgb(255 255 255 / 0.96);
+  border-color: rgb(66 133 244 / 0.22);
+  box-shadow: 0 24px 56px -16px rgb(45 68 128 / 0.26), inset 0 1px 0 rgb(255 255 255 / 1);
+}
+
+.qtv-drawer-item {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 10px 14px;
+  border-radius: calc(var(--qtv-radius, 20px) - 8px);
+  font-size: 13px;
+  font-weight: 600;
+  color: rgb(var(--c-muted));
+  transition: all 220ms cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+.qtv-drawer-item::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 50%;
+  transform: translateY(-50%) scaleY(0);
+  width: 3px;
+  height: 18px;
+  border-radius: 99px;
+  background: rgb(var(--c-accent));
+  box-shadow: 0 0 10px rgb(var(--c-accent) / 0.85);
+  transition: transform 240ms cubic-bezier(0.22, 1.15, 0.36, 1);
+}
+.qtv-drawer-item:hover {
+  color: rgb(var(--c-content));
+  background: rgb(var(--c-accent) / 0.12);
+  transform: translateX(4px);
+}
+.qtv-drawer-item:active {
+  transform: translateX(2px) scale(0.97);
+}
+.qtv-drawer-item.active {
+  color: rgb(var(--c-accent));
+  background: rgb(var(--c-accent) / 0.16);
+}
+.qtv-drawer-item.active::before {
+  transform: translateY(-50%) scaleY(1);
+}
+
+/* 局部聚焦确认动效（最优线路锁定，不滥用全屏光浪） */
+.qtv-route-whisper {
+  position: relative;
+  overflow: visible;
+}
+.qtv-route-whisper.just-locked::before {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(16, 185, 129, 0.78);
+  animation: qtvLocalLockRing 780ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  pointer-events: none;
+}
+@keyframes qtvLocalLockRing {
+  0% { transform: scale(0.96); opacity: 0.95; }
+  100% { transform: scale(1.22, 1.5); opacity: 0; }
+}
+.qtv-play-ready-focus {
+  animation: qtvPlayReadyBreath 950ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes qtvPlayReadyBreath {
+  0% { box-shadow: 0 10px 24px -8px rgb(var(--c-accent) / 0.52); }
+  42% { box-shadow: 0 0 0 5px rgba(16, 185, 129, 0.24), 0 14px 32px -6px rgb(var(--c-accent) / 0.75); }
+  100% { box-shadow: 0 10px 24px -8px rgb(var(--c-accent) / 0.52); }
+}
+
+/* ----------------------------------------------------------------------------
+ * 一体化全息寻源放映台（选集页）：
+ * 1. 海报光学取景框 + 扫光平面（.qtv-poster-lens）
+ * 2. 变形放映主按钮：真实进度充能 → 预约锁焦脉冲 → 就绪实心开播（.qtv-launch-btn）
+ * 3. 选集预约脉冲态（.qtv-ep-armed）+ 线路竞速信号点阵（.qtv-route-nodes）
+ * 全部走 transform / opacity 合成动画，并适配四套视觉主题与 prefers-reduced-motion。
+ * -------------------------------------------------------------------------- */
+
+/* 1. 海报光学扫描场 */
+.qtv-poster-lens {
+  isolation: isolate;
+}
+.qtv-lens-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: radial-gradient(80% 70% at 50% 45%, transparent 45%, rgb(0 0 0 / 0.32) 100%);
+  transition: opacity 380ms ease;
+}
+.qtv-lens-overlay.is-locking {
+  animation: qtvLensLockFade 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes qtvLensLockFade {
+  0% { opacity: 1; }
+  45% { opacity: 0.9; }
+  100% { opacity: 0; }
+}
+
+.qtv-lens-corner {
+  position: absolute;
+  width: 15px;
+  height: 15px;
+  border-color: rgb(var(--c-accent));
+  filter: drop-shadow(0 0 6px rgb(var(--c-accent) / 0.75));
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), border-color 280ms ease;
+  animation: qtvLensCornerBreathe 2s ease-in-out infinite;
+}
+.qtv-lens-corner.tl { top: 9px; left: 9px; border-top: 2px solid; border-left: 2px solid; border-top-left-radius: 4px; }
+.qtv-lens-corner.tr { top: 9px; right: 9px; border-top: 2px solid; border-right: 2px solid; border-top-right-radius: 4px; }
+.qtv-lens-corner.bl { bottom: 30px; left: 9px; border-bottom: 2px solid; border-left: 2px solid; border-bottom-left-radius: 4px; }
+.qtv-lens-corner.br { bottom: 30px; right: 9px; border-bottom: 2px solid; border-right: 2px solid; border-bottom-right-radius: 4px; }
+
+.qtv-poster-lens.is-armed .qtv-lens-corner.tl { transform: translate(3px, 3px); }
+.qtv-poster-lens.is-armed .qtv-lens-corner.tr { transform: translate(-3px, 3px); }
+.qtv-poster-lens.is-armed .qtv-lens-corner.bl { transform: translate(3px, -3px); }
+.qtv-poster-lens.is-armed .qtv-lens-corner.br { transform: translate(-3px, -3px); }
+
+.qtv-lens-overlay.is-locking .qtv-lens-corner {
+  border-color: rgb(52 211 153);
+  filter: drop-shadow(0 0 8px rgb(52 211 153 / 0.85));
+  animation: none;
+}
+.qtv-lens-overlay.is-locking .qtv-lens-corner.tl { transform: translate(6px, 6px); }
+.qtv-lens-overlay.is-locking .qtv-lens-corner.tr { transform: translate(-6px, 6px); }
+.qtv-lens-overlay.is-locking .qtv-lens-corner.bl { transform: translate(6px, -6px); }
+.qtv-lens-overlay.is-locking .qtv-lens-corner.br { transform: translate(-6px, -6px); }
+
+@keyframes qtvLensCornerBreathe {
+  0%, 100% { opacity: 0.68; }
+  50% { opacity: 1; }
+}
+
+.qtv-lens-beam {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  height: 44%;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgb(var(--c-accent) / 0.08) 55%,
+    rgb(var(--c-accent) / 0.34) 95%,
+    rgb(255 255 255 / 0.85) 100%
+  );
+  border-bottom: 1.5px solid rgb(var(--c-accent) / 0.92);
+  box-shadow: 0 6px 18px rgb(var(--c-accent) / 0.45);
+  transform: translateY(-110%);
+  animation: qtvLensSweep 2.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+@keyframes qtvLensSweep {
+  0% { transform: translateY(-110%); opacity: 0; }
+  12% { opacity: 1; }
+  88% { opacity: 1; }
+  100% { transform: translateY(250%); opacity: 0; }
+}
+
+.qtv-poster-lens.just-locked::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  border: 2px solid rgb(52 211 153 / 0.85);
+  box-shadow: inset 0 0 24px rgb(52 211 153 / 0.35);
+  pointer-events: none;
+  animation: qtvPosterLockFlash 820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes qtvPosterLockFlash {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.qtv-poster-hud {
+  position: absolute;
+  inset-inline: 8px;
+  bottom: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: rgb(255 255 255 / 0.94);
+  background: rgb(8 12 20 / 0.68);
+  border: 1px solid rgb(255 255 255 / 0.16);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: none;
+}
+.qtv-poster-hud.is-locked {
+  border-color: rgb(52 211 153 / 0.42);
+  background: rgb(6 18 14 / 0.72);
+}
+.qtv-poster-hud-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: rgb(var(--c-accent));
+  box-shadow: 0 0 8px rgb(var(--c-accent));
+  animation: qtvLensCornerBreathe 1.1s ease-in-out infinite;
+}
+
+/* 2. 一体化变形放映主按钮（充能 → 预约 → 就绪开播，固定高度零位移） */
+.qtv-launch-btn {
+  position: relative;
+  display: block;
+  min-height: 54px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  text-align: left;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid rgb(var(--c-accent) / 0.36);
+  background: rgb(var(--c-surface-raised) / 0.82);
+  color: rgb(var(--c-content));
+  transition: border-color 280ms ease, background 320ms ease, box-shadow 320ms ease, transform 180ms ease;
+}
+.qtv-launch-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.qtv-launch-btn.is-probing:hover:not(:disabled) {
+  border-color: rgb(var(--c-accent) / 0.68);
+  box-shadow: 0 8px 24px -10px rgb(var(--c-accent) / 0.42);
+}
+.qtv-launch-btn.is-armed {
+  border-color: rgb(var(--c-accent) / 0.82);
+  box-shadow: 0 0 0 1px rgb(var(--c-accent) / 0.28), 0 10px 26px -10px rgb(var(--c-accent) / 0.55);
+  animation: qtvArmedPulse 1.8s ease-in-out infinite;
+}
+@keyframes qtvArmedPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgb(var(--c-accent) / 0.34), 0 10px 26px -10px rgb(var(--c-accent) / 0.5); }
+  50% { box-shadow: 0 0 0 4px rgb(var(--c-accent) / 0.14), 0 12px 30px -8px rgb(var(--c-accent) / 0.68); }
+}
+
+.qtv-launch-fill {
+  position: absolute;
+  inset-block: 0;
+  left: 0;
+  z-index: 0;
+  width: var(--qtv-charge, 18%);
+  background: linear-gradient(
+    90deg,
+    rgb(var(--c-accent) / 0.14) 0%,
+    rgb(var(--c-accent) / 0.28) 88%,
+    rgb(var(--c-accent) / 0.52) 100%
+  );
+  border-right: 1.5px solid rgb(var(--c-accent) / 0.72);
+  transition: width 440ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+.qtv-launch-btn.is-armed .qtv-launch-fill {
+  background: linear-gradient(
+    90deg,
+    rgb(var(--c-accent) / 0.22) 0%,
+    rgb(var(--c-accent) / 0.4) 88%,
+    rgb(var(--c-accent) / 0.68) 100%
+  );
+}
+
+.qtv-launch-sheen {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(
+    105deg,
+    transparent 20%,
+    rgb(255 255 255 / 0.22) 48%,
+    rgb(var(--c-accent) / 0.16) 56%,
+    transparent 78%
+  );
+  transform: translateX(-110%);
+  animation: qtvLaunchSheen 2.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  pointer-events: none;
+}
+@keyframes qtvLaunchSheen {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(130%); }
+}
+
+.qtv-launch-btn.is-ready {
+  border-color: transparent;
+  background: linear-gradient(135deg, rgb(var(--c-accent)) 0%, rgb(var(--c-accent-hover)) 100%);
+  color: rgb(var(--c-on-accent));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.28),
+    0 12px 28px -8px rgb(var(--c-accent) / 0.58);
+}
+.qtv-launch-btn.is-ready:hover {
+  filter: brightness(1.06);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.34),
+    0 14px 32px -6px rgb(var(--c-accent) / 0.72);
+}
+.qtv-launch-btn.is-ready.just-locked {
+  animation: qtvPlayReadyBreath 920ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.qtv-launch-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.qtv-launch-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 10px;
+  color: rgb(var(--c-accent));
+  background: rgb(var(--c-accent) / 0.15);
+  transition: background-color 260ms ease, color 260ms ease, transform 260ms ease;
+}
+.qtv-launch-btn.is-armed .qtv-launch-icon {
+  background: rgb(var(--c-accent) / 0.24);
+  animation: qtvLensCornerBreathe 1.2s ease-in-out infinite;
+}
+.qtv-launch-btn.is-ready .qtv-launch-icon {
+  color: rgb(var(--c-on-accent));
+  background: rgb(255 255 255 / 0.18);
+}
+
+.qtv-launch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.qtv-launch-title {
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qtv-launch-sub {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: rgb(var(--c-muted));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.qtv-launch-btn.is-ready .qtv-launch-sub {
+  color: rgb(var(--c-on-accent) / 0.84);
+}
+.qtv-launch-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 999px;
+  color: rgb(var(--c-muted));
+  background: rgb(var(--c-chip) / 0.72);
+  transition: background-color 180ms ease, color 180ms ease;
+}
+.qtv-launch-btn.is-armed:hover .qtv-launch-cancel {
+  color: rgb(var(--c-content));
+  background: rgb(var(--c-hover));
+}
+
+/* 3. 线路竞速实时信号点阵（4 路候选真实状态映射） */
+.qtv-route-nodes {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.qtv-route-nodes i {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  transition: background-color 240ms ease, transform 240ms ease, opacity 240ms ease;
+}
+.qtv-route-nodes i.is-pending {
+  background: rgb(var(--c-accent) / 0.72);
+  animation: qtvNodePulse 1.1s ease-in-out infinite;
+}
+.qtv-route-nodes i.is-pending:nth-child(2) { animation-delay: 0.16s; }
+.qtv-route-nodes i.is-pending:nth-child(3) { animation-delay: 0.32s; }
+.qtv-route-nodes i.is-pending:nth-child(4) { animation-delay: 0.48s; }
+.qtv-route-nodes i.is-smooth {
+  background: rgb(16 185 129);
+  box-shadow: 0 0 6px rgb(16 185 129 / 0.75);
+}
+.qtv-route-nodes i.is-ok {
+  background: rgb(56 189 248);
+  box-shadow: 0 0 5px rgb(56 189 248 / 0.65);
+}
+.qtv-route-nodes i.is-slow {
+  background: rgb(245 158 11);
+}
+.qtv-route-nodes i.is-failed {
+  background: rgb(var(--c-muted));
+  opacity: 0.28;
+}
+@keyframes qtvNodePulse {
+  0%, 100% { transform: scale(0.7); opacity: 0.35; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+
+/* 4. 选集「预约待播」双向联动态 */
+.qtv-ep-armed {
+  box-shadow: 0 0 0 2px rgb(var(--c-accent) / 0.28), 0 8px 18px -6px rgb(var(--c-accent) / 0.62);
+  animation: qtvArmedPulse 1.7s ease-in-out infinite;
+}
+.qtv-ep-armed-tag {
+  position: absolute;
+  top: -6px;
+  right: -4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+  color: #fff;
+  background: rgb(16 185 129);
+  box-shadow: 0 2px 6px rgb(16 185 129 / 0.55);
+  pointer-events: none;
+}
+
+/* —— 四套主题专属光学质感 —— */
+html[data-qtv-theme='gemini'] .qtv-lens-beam {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgb(147 197 253 / 0.14) 48%,
+    rgb(192 132 252 / 0.26) 84%,
+    rgb(236 72 153 / 0.48) 100%
+  );
+  border-bottom-color: rgb(96 165 250 / 0.9);
+}
+html[data-qtv-theme='gemini'] .qtv-launch-btn.is-probing,
+html[data-qtv-theme='gemini'] .qtv-launch-btn.is-armed {
+  background: rgb(255 255 255 / 0.86);
+}
+html[data-qtv-theme='gemini'] .qtv-launch-fill {
+  background: linear-gradient(
+    90deg,
+    rgb(66 133 244 / 0.12) 0%,
+    rgb(168 85 247 / 0.2) 68%,
+    rgb(236 72 153 / 0.28) 100%
+  );
+}
+
+html[data-qtv-theme='optical'] .qtv-lens-beam {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgb(242 179 94 / 0.1) 52%,
+    rgb(242 179 94 / 0.36) 94%,
+    rgb(255 244 214 / 0.88) 100%
+  );
+}
+html[data-qtv-theme='optical'] .qtv-launch-btn.is-probing {
+  box-shadow: inset 0 0 24px -10px rgb(242 179 94 / 0.45);
+}
+
+html[data-qtv-theme='liquid'] .qtv-lens-beam {
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgb(56 189 248 / 0.14) 50%,
+    rgb(192 132 252 / 0.34) 94%,
+    rgb(224 242 254 / 0.9) 100%
+  );
+}
+html[data-qtv-theme='liquid'] .qtv-launch-fill {
+  background: linear-gradient(
+    90deg,
+    rgb(56 189 248 / 0.16) 0%,
+    rgb(168 85 247 / 0.28) 78%,
+    rgb(56 189 248 / 0.46) 100%
+  );
+}
+
+html[data-qtv-theme='precision'] .qtv-launch-btn {
+  border-radius: 8px;
+}
+html[data-qtv-theme='precision'] .qtv-launch-icon {
+  border-radius: 5px;
+}
+html[data-qtv-theme='precision'] .qtv-lens-corner {
+  border-radius: 0 !important;
+}
+html[data-qtv-theme='precision'] .qtv-route-nodes i {
+  width: 3px;
+  height: 9px;
+  border-radius: 1px;
+}
+html[data-qtv-theme='precision'] .qtv-poster-hud {
+  border-radius: 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qtv-lens-corner,
+  .qtv-lens-beam,
+  .qtv-poster-hud-dot,
+  .qtv-launch-sheen,
+  .qtv-launch-btn.is-armed,
+  .qtv-launch-btn.is-armed .qtv-launch-icon,
+  .qtv-route-nodes i.is-pending,
+  .qtv-ep-armed {
+    animation: none !important;
+  }
+  .qtv-lens-beam {
+    opacity: 0;
+  }
+}
+
+/* 3D 空间展台与 FLIP 共享元素飞行替身 */
+.qtv-monolith-wrap {
+  perspective: 1400px;
+}
+.qtv-arc-viewport {
+  perspective: 1300px;
+  touch-action: pan-y;
+}
+.qtv-morph-ghost {
+  position: fixed;
+  z-index: 85;
+  pointer-events: none;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 32px 72px -16px rgb(var(--c-accent) / 0.55);
+  transition: all 560ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ============================================================================
+ * 播放页性能模式：Windows 透明窗体下禁用毛玻璃与半透明叠层，
+ * 把视频还给人像硬解 / DirectComposition，避免规律性掉帧。
+ * ============================================================================ */
+html.qtv-watching .card,
+html.qtv-watching .desk-card {
+  background: rgb(var(--c-surface-raised) / 0.97) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html.qtv-watching [class*='backdrop-blur'],
+html.qtv-watching .desktop-watch-header {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* ============================================================================
+ * Windows 播放页贯穿式「Q 放映机」（四主题定制 + 非线性弹簧 + 四向空间罗盘）
+ * ============================================================================ */
+
+/* 下方页面内容随放映机拖拽的实时非线性联动（仅拖拽中激活 transform，静止时零副作用不影响 fixed 弹窗） */
+.qtv-watch-stage-coupled.qtv-stage-coupling {
+  transform-origin: 50% 42%;
+  transform:
+    translate3d(calc(var(--qtv-pull-x, 0) * 16px), calc(var(--qtv-pull-y, 0) * 12px), 0)
+    scale(calc(1 - var(--qtv-pull, 0) * 0.048));
+  opacity: calc(1 - var(--qtv-pull, 0) * 0.34);
+  will-change: transform, opacity;
+}
+.qtv-watch-stage-coupled.qtv-watch-committing {
+  transition:
+    transform 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 230ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 230ms ease;
+  transform:
+    translate3d(calc(var(--qtv-pull-x, 0) * 34px), calc(var(--qtv-pull-y, 0) * 24px), 0)
+    scale(0.92);
+  opacity: 0.06;
+  filter: brightness(0.75);
+}
+
+/* ============================================================================
+ * 静态三明治多层立体体积光场（0 CPU 常驻，前后夹住 z-[10] 播放页与二级页）
+ * - Back  (z-[1]) ：深空广角墙面散射 + 银幕背部环境溢光
+ * - Front (z-[25])：前景斜掠羽化柔光幕 + 顶边变形宽银幕水平镜头炫光
+ * ============================================================================ */
+.qtv-proj-ambient-back {
+  opacity: 0.62;
+  transition: opacity 720ms cubic-bezier(0.22, 1, 0.36, 1);
+  background:
+    radial-gradient(64% 48% at 50% -4%, rgb(var(--c-accent) / 0.22), rgb(var(--c-accent) / 0.07) 44%, transparent 78%),
+    radial-gradient(48% 42% at 38% 52%, rgb(var(--c-accent) / 0.11), transparent 72%);
+}
+.qtv-proj-ambient-back.is-page-mode {
+  opacity: 0.42;
+  background:
+    radial-gradient(68% 44% at 50% -6%, rgb(var(--c-accent) / 0.19), rgb(var(--c-accent) / 0.05) 46%, transparent 76%);
+}
+.qtv-proj-ambient-back.is-dimmed {
+  opacity: 0.22;
+}
+.qtv-proj-ambient-back.is-awake {
+  opacity: 0.92;
+}
+.qtv-proj-ambient-back.is-entering {
+  opacity: 1;
+}
+
+.qtv-proj-ambient-front {
+  opacity: 0.48;
+  mix-blend-mode: screen;
+  transition: opacity 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.qtv-proj-ambient-front::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: min(82vw, 920px);
+  height: min(46vh, 360px);
+  transform: translateX(-50%);
+  background:
+    radial-gradient(48% 72% at 50% 0%, rgb(var(--c-accent) / 0.16), rgb(var(--c-accent) / 0.055) 45%, transparent 76%),
+    conic-gradient(from 144deg at 50% 24px, transparent 0deg, rgb(var(--c-accent) / 0.085) 22deg, rgb(255 255 255 / 0.06) 36deg, rgb(var(--c-accent) / 0.085) 50deg, transparent 72deg);
+  -webkit-mask-image: radial-gradient(62% 85% at 50% 0%, #000 18%, transparent 82%);
+  mask-image: radial-gradient(62% 85% at 50% 0%, #000 18%, transparent 82%);
+}
+.qtv-proj-ambient-front::after {
+  content: '';
+  position: absolute;
+  top: 25px;
+  left: 50%;
+  width: min(38vw, 340px);
+  height: 2px;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(var(--c-accent) / 0.32) 26%,
+    rgb(255 255 255 / 0.72) 50%,
+    rgb(var(--c-accent) / 0.32) 74%,
+    transparent 100%
+  );
+  filter: blur(0.4px);
+}
+.qtv-proj-ambient-front.is-page-mode {
+  opacity: 0.36;
+}
+.qtv-proj-ambient-front.is-dimmed {
+  opacity: 0.14;
+}
+.qtv-proj-ambient-front.is-awake {
+  opacity: 0.82;
+}
+.qtv-proj-ambient-front.is-entering {
+  opacity: 0.95;
+}
+
+/* 浅色 Gemini 主题下避免 screen 变透明：使用克制的蓝紫光学柔雾 */
+html[data-qtv-theme='gemini'] .qtv-proj-ambient-front {
+  mix-blend-mode: normal;
+}
+html[data-qtv-theme='gemini'] .qtv-proj-ambient-back {
+  background:
+    radial-gradient(64% 46% at 50% -4%, rgb(66 133 244 / 0.14), rgb(142 117 255 / 0.06) 45%, transparent 78%),
+    radial-gradient(46% 40% at 38% 52%, rgb(236 72 153 / 0.06), transparent 72%);
+}
+html[data-qtv-theme='gemini'] .qtv-proj-ambient-front::before {
+  background:
+    radial-gradient(46% 68% at 50% 0%, rgb(66 133 244 / 0.1), rgb(142 117 255 / 0.04) 46%, transparent 76%);
+}
+html[data-qtv-theme='gemini'] .qtv-proj-ambient-front::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(66 133 244 / 0.25) 28%,
+    rgb(142 117 255 / 0.58) 50%,
+    rgb(236 72 153 / 0.25) 72%,
+    transparent 100%
+  );
+}
+html[data-qtv-theme='optical'] .qtv-proj-ambient-back {
+  background:
+    radial-gradient(64% 48% at 50% -4%, rgb(242 179 94 / 0.22), rgb(147 197 253 / 0.06) 46%, transparent 78%),
+    radial-gradient(48% 42% at 38% 52%, rgb(242 179 94 / 0.12), transparent 72%);
+}
+html[data-qtv-theme='liquid'] .qtv-proj-ambient-back {
+  background:
+    radial-gradient(64% 48% at 50% -4%, rgb(56 189 248 / 0.22), rgb(167 139 250 / 0.08) 46%, transparent 78%),
+    radial-gradient(48% 42% at 38% 52%, rgb(244 114 182 / 0.08), transparent 72%);
+}
+
+/* 播放页主框顶部物理受光切边（被顶部放映机光线掠过的 1px 高光倒角） */
+.qtv-watch-panel-lit::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 10%;
+  right: 10%;
+  height: 1px;
+  z-index: 20;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(var(--c-accent) / 0.35) 24%,
+    rgb(255 255 255 / 0.72) 50%,
+    rgb(var(--c-accent) / 0.35) 76%,
+    transparent 100%
+  );
+  opacity: 0.85;
+  transition: opacity 720ms ease;
+}
+.qtv-watch-panel-lit.is-playing-dim::before {
+  opacity: 0.24;
+}
+html[data-qtv-theme='gemini'] .qtv-watch-panel-lit::before {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(66 133 244 / 0.28) 25%,
+    rgb(142 117 255 / 0.6) 50%,
+    rgb(236 72 153 / 0.28) 75%,
+    transparent 100%
+  );
+}
+
+/* 顶边放映机镜头光缝（影院暗场时保持一缕克制镜头微光，唤醒时绽放光谱光带） */
+.qtv-proj-cradle-glow {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 96px;
+  height: 22px;
+  transform: translateX(-50%) scaleX(0.75);
+  background: radial-gradient(60% 100% at 50% 0%, rgb(var(--c-accent) / 0.42), transparent 80%);
+  opacity: 0.45;
+  pointer-events: none;
+  transition:
+    transform 520ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 580ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.qtv-proj-cradle-glow::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 44px;
+  height: 2px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: linear-gradient(90deg, transparent, rgb(var(--c-accent) / 0.9), transparent);
+}
+.qtv-proj-cradle-glow.is-dimmed {
+  transform: translateX(-50%) scaleX(0.55);
+  opacity: 0.18;
+}
+.qtv-proj-cradle-glow.is-awake {
+  transform: translateX(-50%) scaleX(1.5);
+  opacity: 0.95;
+}
+
+/* 外层承载 60fps 物理弹簧位姿，内层承载影院调光/悬停呼吸，两者互不打架 */
+.qtv-watch-projector {
+  will-change: transform;
+  touch-action: none;
+}
+.qtv-watch-projector-visual {
+  transition:
+    transform 520ms cubic-bezier(0.34, 1.42, 0.64, 1),
+    opacity 620ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 620ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.qtv-watch-projector-visual.is-dimmed {
+  transform: scale(0.72);
+  opacity: 0.26;
+  filter: brightness(0.74) saturate(0.52);
+}
+.qtv-watch-projector-visual.is-paused-warm {
+  transform: scale(0.84);
+  opacity: 0.8;
+  filter: brightness(0.98) drop-shadow(0 0 12px rgb(var(--c-accent) / 0.38));
+  animation: qtvProjPausedBreathe 3.2s ease-in-out infinite;
+}
+.qtv-watch-projector-visual.is-awake {
+  transform: scale(0.98);
+  opacity: 1;
+  filter: brightness(1.12) drop-shadow(0 0 18px rgb(var(--c-accent) / 0.68));
+}
+.qtv-watch-projector-visual.is-dragging {
+  transform: scale(1.06);
+  opacity: 1;
+  filter: brightness(1.22) drop-shadow(0 0 26px rgb(var(--c-accent) / 0.88));
+}
+.qtv-watch-projector-visual.is-locked {
+  filter: brightness(1.34) drop-shadow(0 0 34px rgb(var(--c-accent) / 1));
+}
+@keyframes qtvProjPausedBreathe {
+  0%, 100% {
+    filter: brightness(0.96) drop-shadow(0 0 10px rgb(var(--c-accent) / 0.28));
+  }
+  50% {
+    filter: brightness(1.08) drop-shadow(0 0 18px rgb(var(--c-accent) / 0.56));
+  }
+}
+
+/* Q 放映机背后的旋转光学光环 */
+.qtv-watch-projector-halo {
+  position: absolute;
+  inset: -6px;
+  border-radius: 999px;
+  border: 1.5px dashed rgb(var(--c-accent) / 0.55);
+  box-shadow:
+    inset 0 0 12px rgb(var(--c-accent) / 0.22),
+    0 0 16px rgb(var(--c-accent) / 0.35);
+  opacity: 0;
+  transform: scale(0.65);
+  transition:
+    opacity 320ms ease,
+    transform 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  pointer-events: none;
+}
+.qtv-watch-projector-visual.is-awake .qtv-watch-projector-halo {
+  opacity: 0.78;
+  transform: scale(1);
+  animation: qtvProjHaloSpin 8s linear infinite;
+}
+.qtv-watch-projector-visual.is-dragging .qtv-watch-projector-halo {
+  opacity: 1;
+  transform: scale(1.22);
+  border-style: solid;
+  animation: qtvProjHaloSpin 2.4s linear infinite;
+}
+@keyframes qtvProjHaloSpin {
+  to { transform: rotate(360deg) scale(1.08); }
+}
+
+/* 悬停轻提示胶囊（非线性弹簧滑出） */
+.qtv-proj-whisper {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: rgb(var(--c-content));
+  background: rgb(var(--c-surface-raised) / 0.94);
+  border: 1px solid rgb(var(--c-accent) / 0.32);
+  box-shadow: 0 12px 30px -10px rgb(0 0 0 / 0.45), 0 0 0 1px rgb(255 255 255 / 0.06) inset;
+  opacity: 0;
+  transform: translate(-50%, -8px) scale(0.88);
+  transition:
+    opacity 240ms ease,
+    transform 380ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.qtv-proj-whisper.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+.qtv-proj-whisper i {
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgb(var(--c-accent));
+  box-shadow: 0 0 6px rgb(var(--c-accent));
+}
+
+/* 四向磁吸全息星环（↙ 上一页 / ↓ 首页 / ↘ 快捷推荐 / ↓↓ 主题与设置） */
+.qtv-proj-portal {
+  position: absolute;
+  width: 112px;
+  height: 112px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.54);
+  transition:
+    opacity 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 460ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  pointer-events: none;
+}
+.qtv-proj-portal.is-open {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(calc(0.94 + var(--qtv-prox, 0) * 0.16));
+}
+.qtv-proj-portal.is-armed {
+  transform: translate(-50%, -50%) scale(1.18);
+  transition-duration: 280ms;
+}
+.qtv-proj-portal.is-committing {
+  transform: translate(-50%, -50%) scale(1.48);
+  opacity: 0;
+  transition:
+    transform 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms ease;
+}
+.qtv-proj-portal.is-dismissed {
+  transform: translate(-50%, -50%) scale(0.6);
+  opacity: 0;
+  transition-duration: 180ms;
+}
+
+.qtv-proj-ring-outer,
+.qtv-proj-ring-inner {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  pointer-events: none;
+}
+.qtv-proj-ring-outer {
+  border: 1.5px dashed rgb(var(--c-accent) / calc(0.35 + var(--qtv-prox, 0) * 0.55));
+  animation: qtvPortalOrbitCW 14s linear infinite;
+  transition: border-color 220ms ease, box-shadow 260ms ease;
+}
+.qtv-proj-ring-inner {
+  inset: 11px;
+  border: 1px solid rgb(var(--c-accent) / calc(0.22 + var(--qtv-prox, 0) * 0.48));
+  background: radial-gradient(
+    circle,
+    rgb(var(--c-accent) / calc(0.08 + var(--qtv-prox, 0) * 0.18)) 0%,
+    transparent 70%
+  );
+  animation: qtvPortalOrbitCCW 10s linear infinite;
+  transition: all 240ms ease;
+}
+.qtv-proj-portal.is-armed .qtv-proj-ring-outer {
+  border-style: solid;
+  border-width: 2px;
+  border-color: rgb(var(--c-accent));
+  box-shadow:
+    0 0 28px rgb(var(--c-accent) / 0.65),
+    inset 0 0 22px rgb(var(--c-accent) / 0.28);
+  animation-duration: 3.5s;
+}
+.qtv-proj-portal.is-armed .qtv-proj-ring-inner {
+  inset: 7px;
+  border-color: rgb(255 255 255 / 0.65);
+  background: radial-gradient(circle, rgb(var(--c-accent) / 0.34) 0%, transparent 72%);
+  animation-duration: 2.6s;
+}
+@keyframes qtvPortalOrbitCW {
+  to { transform: rotate(360deg); }
+}
+@keyframes qtvPortalOrbitCCW {
+  to { transform: rotate(-360deg); }
+}
+
+.qtv-proj-core {
+  position: relative;
+  z-index: 2;
+  width: 46px;
+  height: 46px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgb(var(--c-accent));
+  background: rgb(var(--c-surface-raised) / 0.9);
+  border: 1px solid rgb(var(--c-accent) / 0.38);
+  box-shadow: 0 10px 26px -8px rgb(0 0 0 / 0.5);
+  transition:
+    transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 220ms ease,
+    color 220ms ease,
+    box-shadow 260ms ease;
+}
+.qtv-proj-portal.is-armed .qtv-proj-core {
+  transform: scale(1.14);
+  color: rgb(var(--c-on-accent));
+  background: rgb(var(--c-accent));
+  border-color: transparent;
+  box-shadow: 0 0 32px rgb(var(--c-accent) / 0.85);
+}
+
+.qtv-proj-label {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  text-align: center;
+}
+.qtv-proj-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: rgb(var(--c-content));
+  text-shadow: 0 2px 12px rgb(0 0 0 / 0.45);
+  transition: color 200ms ease, transform 280ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.qtv-proj-portal.is-armed .qtv-proj-title {
+  color: rgb(var(--c-accent));
+  transform: scale(1.06);
+}
+.qtv-proj-sub {
+  font-size: 10.5px;
+  color: rgb(var(--c-muted));
+}
+
+/* 顶部居中放映机抽屉弹簧入场 */
+.qtv-proj-drawer-in {
+  transform: translateX(-50%);
+  transform-origin: top center;
+  animation: qtvProjDrawerSpring 340ms cubic-bezier(0.34, 1.38, 0.64, 1) both;
+}
+@keyframes qtvProjDrawerSpring {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -14px) scale(0.86);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+/* —— 四套主题专属放映机与罗盘质感 —— */
+html[data-qtv-theme='gemini'] .qtv-proj-cradle-glow {
+  background: radial-gradient(65% 100% at 50% 0%, rgb(66 133 244 / 0.42), rgb(236 72 153 / 0.16) 55%, transparent 82%);
+}
+html[data-qtv-theme='gemini'] .qtv-proj-core {
+  background: rgb(255 255 255 / 0.96);
+  box-shadow: 0 12px 28px -8px rgb(66 133 244 / 0.28), inset 0 1px 0 #ffffff;
+}
+html[data-qtv-theme='gemini'] .qtv-proj-portal.is-armed .qtv-proj-core {
+  background: linear-gradient(135deg, #4285f4, #8e75ff, #ec4899);
+  color: #ffffff;
+}
+html[data-qtv-theme='gemini'] .qtv-proj-title {
+  text-shadow: 0 1px 8px rgb(255 255 255 / 0.9);
+}
+
+html[data-qtv-theme='optical'] .qtv-proj-cradle-glow {
+  background: radial-gradient(62% 100% at 50% 0%, rgb(242 179 94 / 0.48), transparent 80%);
+}
+html[data-qtv-theme='optical'] .qtv-proj-portal.is-armed .qtv-proj-core {
+  background: linear-gradient(135deg, #ffd27d, #df9636);
+  color: #160f04;
+}
+
+html[data-qtv-theme='liquid'] .qtv-proj-cradle-glow {
+  background: radial-gradient(65% 100% at 50% 0%, rgb(56 189 248 / 0.46), rgb(168 85 247 / 0.22) 55%, transparent 82%);
+}
+html[data-qtv-theme='liquid'] .qtv-proj-portal.is-armed .qtv-proj-core {
+  background: linear-gradient(135deg, #38bdf8, #818cf8, #f472b6);
+  color: #04101c;
+}
+
+html[data-qtv-theme='precision'] .qtv-proj-ring-outer,
+html[data-qtv-theme='precision'] .qtv-proj-ring-inner,
+html[data-qtv-theme='precision'] .qtv-proj-core,
+html[data-qtv-theme='precision'] .qtv-watch-projector-halo {
+  border-radius: 16px;
+}
+html[data-qtv-theme='precision'] .qtv-proj-title,
+html[data-qtv-theme='precision'] .qtv-proj-whisper {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+html[data-qtv-theme='precision'] .qtv-proj-portal.is-armed .qtv-proj-core {
+  background: linear-gradient(135deg, #ff642b, #e8470e);
+  color: #160904;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qtv-watch-projector-visual,
+  .qtv-watch-projector-halo,
+  .qtv-proj-ring-outer,
+  .qtv-proj-ring-inner,
+  .qtv-proj-drawer-in,
+  .qtv-stage-absorbing,
+  .qtv-launch-vignette,
+  .qtv-launch-dock-actor,
+  .qtv-launch-dock-ring,
+  .qtv-launch-dock-flare,
+  .qtv-watch-panel-emerge,
+  .qtv-watch-sidebar-emerge {
+    animation: none !important;
+  }
+}
+
+/* ============================================================================
+ * 竞速开播电影级跨页衔接动效（零僵硬压扁 / 零陀螺旋转 / 零弹跳）
+ * Phase 1：展台景深微退入暗场 + 影院暗角合拢 + Q 光圈呼吸对焦平滑滑升至顶栏 26px
+ * Phase 2：播放框在前后双层体积光幕中以光学光帘显影展开，右侧工作台错峰轻落
+ * ============================================================================ */
+
+/* Phase 1a：选集/历史展台柔和退入景深（微缩 0.94 + 轻移 -16px + 柔暗），摒弃廉价缩成一点的假感 */
+.qtv-stage-absorbing {
+  transform-origin: 50% 24%;
+  pointer-events: none !important;
+  animation: qtvStageCinemaFade 410ms cubic-bezier(0.32, 0, 0.2, 1) forwards;
+}
+@keyframes qtvStageCinemaFade {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: brightness(1) blur(0px);
+  }
+  55% {
+    opacity: 0.42;
+    transform: translate3d(0, -10px, 0) scale(0.965);
+    filter: brightness(0.82) blur(1.5px);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -18px, 0) scale(0.935);
+    filter: brightness(0.68) blur(3px);
+  }
+}
+
+/* Phase 1 四周影院熄灯暗角：柔化路由切换瞬间的明暗跳变 */
+.qtv-launch-vignette {
+  background: radial-gradient(ellipse 68% 58% at 50% 18%, transparent 18%, rgb(4 6 12 / 0.56) 100%);
+  animation: qtvLaunchVignetteIn 470ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+html[data-qtv-theme='gemini'] .qtv-launch-vignette {
+  background: radial-gradient(ellipse 68% 58% at 50% 18%, transparent 20%, rgb(228 236 250 / 0.55) 100%);
+}
+@keyframes qtvLaunchVignetteIn {
+  0% { opacity: 0; }
+  65% { opacity: 0.78; }
+  100% { opacity: 0.92; }
+}
+
+/* Phase 1a → 1b：fixed 跨页镜头本体（锚定于顶栏 y=26px 36px 卡槽，零垂直跳变，光圈克制呼吸对焦） */
+.qtv-launch-dock-actor {
+  top: 26px;
+  transform: translate(-50%, -50%) scale(1);
+  will-change: transform, filter;
+}
+.qtv-launch-dock-actor.is-absorbing {
+  animation: qtvLaunchFocusBreath 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.qtv-launch-dock-actor.is-docking {
+  animation: qtvLaunchDockGlide 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes qtvLaunchFocusBreath {
+  0% {
+    transform: translate(-50%, -50%) scale(1);
+    filter: brightness(1) drop-shadow(0 0 12px rgb(var(--c-accent) / 0.42));
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1.16);
+    filter: brightness(1.32) drop-shadow(0 0 26px rgb(var(--c-accent) / 0.85));
+  }
+}
+@keyframes qtvLaunchDockGlide {
+  0% {
+    transform: translate(-50%, -50%) scale(1.16);
+    filter: brightness(1.32) drop-shadow(0 0 26px rgb(var(--c-accent) / 0.85));
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    filter: brightness(1.18) drop-shadow(0 0 18px rgb(var(--c-accent) / 0.72));
+  }
+}
+
+/* 镜头对焦水平变形炫光（与进入播放页后的 Anamorphic Flare 无缝衔接） */
+.qtv-launch-dock-flare {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 260px;
+  height: 2px;
+  transform: translate(-50%, -50%) scaleX(0.2);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(var(--c-accent) / 0.42) 25%,
+    rgb(255 255 255 / 0.88) 50%,
+    rgb(var(--c-accent) / 0.42) 75%,
+    transparent 100%
+  );
+  opacity: 0;
+  animation: qtvLaunchFlarePulse 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes qtvLaunchFlarePulse {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scaleX(0.25);
+  }
+  38% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scaleX(1.15);
+  }
+  100% {
+    opacity: 0.45;
+    transform: translate(-50%, -50%) scaleX(0.85);
+  }
+}
+
+.qtv-launch-dock-ring {
+  position: absolute;
+  inset: -14px;
+  border-radius: 999px;
+  border: 1.5px solid rgb(var(--c-accent) / 0.72);
+  box-shadow:
+    0 0 24px rgb(var(--c-accent) / 0.55),
+    inset 0 0 14px rgb(var(--c-accent) / 0.25);
+  animation: qtvLaunchApertureLock 480ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+html[data-qtv-theme='precision'] .qtv-launch-dock-ring {
+  border-radius: 18px;
+}
+@keyframes qtvLaunchApertureLock {
+  0% {
+    opacity: 0;
+    transform: scale(1.72);
+  }
+  42% {
+    opacity: 0.92;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.76);
+  }
+}
+
+/* Phase 2：影院银幕在双层体积光幕中自上而下显影展开（无弹跳、克制高级） */
+.qtv-watch-panel-emerge {
+  transform-origin: 50% 0%;
+  animation: qtvWatchScreenDevelop 720ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes qtvWatchScreenDevelop {
+  0% {
+    opacity: 0;
+    clip-path: inset(0 0 12% 0 round 16px);
+    transform: translate3d(0, -8px, 0) scale(0.974);
+    filter: brightness(0.68);
+  }
+  48% {
+    opacity: 0.94;
+    clip-path: inset(0 0 0% 0 round 16px);
+    transform: translate3d(0, 0, 0) scale(0.996);
+    filter: brightness(0.96);
+  }
+  100% {
+    opacity: 1;
+    clip-path: inset(0 0 0% 0 round 16px);
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+/* 右侧工作台错峰 110ms 轻柔落位，让视觉重心先锁定银幕 */
+.qtv-watch-sidebar-emerge {
+  animation: qtvWatchSidebarSettle 600ms cubic-bezier(0.16, 1, 0.3, 1) 110ms both;
+}
+@keyframes qtvWatchSidebarSettle {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* ============================================================================
+ * 移动端全站贯穿式「底部掌心 Q 放映机」（按住弹出倒扇形轮盘 + 底部向上三明治立体光）
+ * ============================================================================ */
+
+/* 移动端轮盘展开期间的页面轻度景深退避（静止时不设 transform，避免影响 fixed 弹窗） */
+.qtv-m-stage-coupled.qtv-m-stage-coupling {
+  transform-origin: 50% 62%;
+  transform: scale(calc(1 - var(--qtv-m-pull, 0) * 0.04));
+  opacity: calc(1 - var(--qtv-m-pull, 0) * 0.28);
+  will-change: transform, opacity;
+}
+.qtv-m-stage-coupled.qtv-m-stage-committing {
+  transition:
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms ease;
+  transform: scale(0.93);
+  opacity: 0.1;
+}
+
+/* 移动端底部向上静态三明治光场（0 CPU 常驻；前景只吻底部 34%，绝不覆盖上方视频画面） */
+.qtv-m-ambient-back {
+  opacity: 0.56;
+  transition: opacity 680ms cubic-bezier(0.22, 1, 0.36, 1);
+  background:
+    radial-gradient(88% 48% at 50% 104%, rgb(var(--c-accent) / 0.22), rgb(var(--c-accent) / 0.06) 46%, transparent 78%),
+    radial-gradient(66% 36% at 50% 24%, rgb(var(--c-accent) / 0.09), transparent 72%);
+}
+.qtv-m-ambient-back.is-page-mode {
+  opacity: 0.42;
+}
+.qtv-m-ambient-back.is-dimmed {
+  opacity: 0.2;
+}
+.qtv-m-ambient-back.is-awake,
+.qtv-m-ambient-back.is-entering {
+  opacity: 0.92;
+}
+
+.qtv-m-ambient-front {
+  opacity: 0.46;
+  mix-blend-mode: screen;
+  transition: opacity 620ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.qtv-m-ambient-front::before {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 100vw;
+  height: min(32vh, 240px);
+  transform: translateX(-50%);
+  background: radial-gradient(58% 82% at 50% 100%, rgb(var(--c-accent) / 0.16), rgb(var(--c-accent) / 0.045) 48%, transparent 78%);
+}
+.qtv-m-ambient-front::after {
+  content: '';
+  position: absolute;
+  bottom: calc(42px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  width: min(56vw, 220px);
+  height: 2px;
+  transform: translateX(-50%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(var(--c-accent) / 0.32) 26%,
+    rgb(255 255 255 / 0.72) 50%,
+    rgb(var(--c-accent) / 0.32) 74%,
+    transparent 100%
+  );
+}
+.qtv-m-ambient-front.is-page-mode {
+  opacity: 0.36;
+}
+.qtv-m-ambient-front.is-dimmed {
+  opacity: 0.14;
+}
+.qtv-m-ambient-front.is-awake,
+.qtv-m-ambient-front.is-entering {
+  opacity: 0.85;
+}
+
+html[data-qtv-theme='gemini'] .qtv-m-ambient-front {
+  mix-blend-mode: normal;
+}
+html[data-qtv-theme='gemini'] .qtv-m-ambient-back {
+  background:
+    radial-gradient(88% 46% at 50% 104%, rgb(66 133 244 / 0.14), rgb(142 117 255 / 0.05) 48%, transparent 78%);
+}
+html[data-qtv-theme='gemini'] .qtv-m-ambient-front::before {
+  background: radial-gradient(56% 78% at 50% 100%, rgb(66 133 244 / 0.1), rgb(142 117 255 / 0.035) 48%, transparent 78%);
+}
+html[data-qtv-theme='gemini'] .qtv-m-ambient-front::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(66 133 244 / 0.28) 28%,
+    rgb(142 117 255 / 0.56) 50%,
+    rgb(236 72 153 / 0.28) 72%,
+    transparent 100%
+  );
+}
+
+/* 移动端底部镜头光缝 */
+.qtv-m-cradle-glow {
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  width: 86px;
+  height: 20px;
+  transform: translateX(-50%) scaleX(0.8);
+  background: radial-gradient(62% 100% at 50% 100%, rgb(var(--c-accent) / 0.44), transparent 80%);
+  opacity: 0.48;
+  pointer-events: none;
+  transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1), opacity 520ms ease;
+}
+.qtv-m-cradle-glow.is-dimmed {
+  transform: translateX(-50%) scaleX(0.55);
+  opacity: 0.16;
+}
+.qtv-m-cradle-glow.is-awake {
+  transform: translateX(-50%) scaleX(1.45);
+  opacity: 0.95;
+}
+
+/* 移动端底部 Q 放映机触摸本体 */
+.qtv-m-projector-orb {
+  will-change: transform;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* 掌心倒扇形四向轮盘星环（紧凑适配 360~430px 手机屏幕） */
+.qtv-m-wheel-portal {
+  position: absolute;
+  width: 74px;
+  height: 74px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.45);
+  transition:
+    opacity 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 380ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  pointer-events: none;
+}
+.qtv-m-wheel-portal.is-open {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(calc(0.94 + var(--qtv-prox, 0) * 0.14));
+}
+.qtv-m-wheel-portal.is-armed {
+  transform: translate(-50%, -50%) scale(1.18);
+  transition-duration: 220ms;
+}
+.qtv-m-wheel-portal.is-committing {
+  transform: translate(-50%, -50%) scale(1.42);
+  opacity: 0;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+}
+.qtv-m-wheel-portal.is-dismissed {
+  transform: translate(-50%, -50%) scale(0.56);
+  opacity: 0;
+  transition-duration: 160ms;
+}
+
+.qtv-m-wheel-core {
+  position: relative;
+  z-index: 2;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgb(var(--c-accent));
+  background: rgb(var(--c-surface-raised) / 0.94);
+  border: 1px solid rgb(var(--c-accent) / 0.4);
+  box-shadow: 0 10px 24px -8px rgb(0 0 0 / 0.52);
+  transition:
+    transform 260ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 200ms ease,
+    color 200ms ease,
+    box-shadow 220ms ease;
+}
+.qtv-m-wheel-portal.is-armed .qtv-m-wheel-core {
+  transform: scale(1.14);
+  color: rgb(var(--c-on-accent));
+  background: rgb(var(--c-accent));
+  border-color: transparent;
+  box-shadow: 0 0 28px rgb(var(--c-accent) / 0.85);
+}
+html[data-qtv-theme='gemini'] .qtv-m-wheel-core {
+  background: rgb(255 255 255 / 0.96);
+  box-shadow: 0 10px 24px -8px rgb(66 133 244 / 0.28), inset 0 1px 0 #ffffff;
+}
+html[data-qtv-theme='gemini'] .qtv-m-wheel-portal.is-armed .qtv-m-wheel-core {
+  background: linear-gradient(135deg, #4285f4, #8e75ff, #ec4899);
+  color: #ffffff;
+}
+html[data-qtv-theme='optical'] .qtv-m-wheel-portal.is-armed .qtv-m-wheel-core {
+  background: linear-gradient(135deg, #ffd27d, #df9636);
+  color: #160f04;
+}
+html[data-qtv-theme='liquid'] .qtv-m-wheel-portal.is-armed .qtv-m-wheel-core {
+  background: linear-gradient(135deg, #38bdf8, #818cf8, #f472b6);
+  color: #04101c;
+}
+html[data-qtv-theme='precision'] .qtv-m-wheel-core,
+html[data-qtv-theme='precision'] .qtv-m-wheel-portal .qtv-proj-ring-outer,
+html[data-qtv-theme='precision'] .qtv-m-wheel-portal .qtv-proj-ring-inner {
+  border-radius: 14px;
+}
+html[data-qtv-theme='precision'] .qtv-m-wheel-portal.is-armed .qtv-m-wheel-core {
+  background: linear-gradient(135deg, #ff642b, #e8470e);
+  color: #160904;
+}
+
+.qtv-m-wheel-label {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  white-space: nowrap;
+  text-align: center;
+}
+.qtv-m-wheel-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: rgb(var(--c-content));
+  text-shadow: 0 2px 10px rgb(0 0 0 / 0.45);
+}
+.qtv-m-wheel-portal.is-armed .qtv-m-wheel-title {
+  color: rgb(var(--c-accent));
+}
+.qtv-m-wheel-sub {
+  font-size: 9.5px;
+  color: rgb(var(--c-muted));
+}
+html[data-qtv-theme='gemini'] .qtv-m-wheel-title {
+  text-shadow: 0 1px 8px rgb(255 255 255 / 0.9);
+}
+
+/* 移动端底部居中全息导航抽屉弹簧入场 */
+.qtv-m-drawer-in {
+  transform: translateX(-50%);
+  transform-origin: bottom center;
+  animation: qtvMobileDrawerSpring 300ms cubic-bezier(0.34, 1.38, 0.64, 1) both;
+}
+@keyframes qtvMobileDrawerSpring {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 16px) scale(0.88);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+/* 移动端开播衔接：底部原位 Q 镜头对焦脉冲 + 播放页自下而上显影展开 */
+.qtv-m-launch-dock-actor {
+  transform: translateX(-50%);
+  animation: qtvMobileLaunchFocus 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes qtvMobileLaunchFocus {
+  0% {
+    transform: translateX(-50%) scale(1);
+    filter: brightness(1) drop-shadow(0 0 12px rgb(var(--c-accent) / 0.45));
+  }
+  52% {
+    transform: translateX(-50%) scale(1.16);
+    filter: brightness(1.32) drop-shadow(0 0 26px rgb(var(--c-accent) / 0.88));
+  }
+  100% {
+    transform: translateX(-50%) scale(1);
+    filter: brightness(1.16) drop-shadow(0 0 18px rgb(var(--c-accent) / 0.72));
+  }
+}
+
+.qtv-m-watch-emerge {
+  transform-origin: 50% 100%;
+  animation: qtvMobileWatchDevelop 620ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes qtvMobileWatchDevelop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.975);
+    filter: brightness(0.72);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+/* 移动端 16:9 播放器底部 1px 受光切边（承接底部 Q 向上投射的光线） */
+.qtv-m-player-frame::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: 12%;
+  right: 12%;
+  height: 1px;
+  pointer-events: none;
+  z-index: 5;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(var(--c-accent) / 0.35) 26%,
+    rgb(255 255 255 / 0.62) 50%,
+    rgb(var(--c-accent) / 0.35) 74%,
+    transparent 100%
+  );
+  opacity: 0.68;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qtv-m-drawer-in,
+  .qtv-m-launch-dock-actor,
+  .qtv-m-watch-emerge {
+    animation: none !important;
+  }
+}

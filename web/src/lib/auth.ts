@@ -70,7 +70,12 @@ export function sessionFromCookieHeader(cookieHeader: string | null): boolean {
     if (eq === -1) continue;
     const name = c.slice(0, eq).trim();
     if (name === SESSION_COOKIE) {
-      return verifySession(decodeURIComponent(c.slice(eq + 1).trim()));
+      try {
+        return verifySession(decodeURIComponent(c.slice(eq + 1).trim()));
+      } catch {
+        // 畸形百分号编码（"%E0%A4%A" / "%"）不能让所有受保护接口 500
+        return false;
+      }
     }
   }
   return false;
@@ -83,6 +88,14 @@ const MAX_ATTEMPTS = 10;
 const WINDOW_MS = 10 * 60 * 1000;
 
 export function checkRateLimit(ip: string): boolean {
+  // 限流表必须有界：X-Forwarded-For 可被伪造，避免刷爆内存
+  if (attemptMap.size > 10_000) {
+    const now = Date.now();
+    for (const [key, entry] of attemptMap) {
+      if (now > entry.resetAt) attemptMap.delete(key);
+    }
+    if (attemptMap.size > 10_000) attemptMap.clear();
+  }
   const now = Date.now();
   const entry = attemptMap.get(ip);
   if (!entry || now > entry.resetAt) {

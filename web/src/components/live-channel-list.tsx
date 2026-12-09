@@ -13,6 +13,7 @@ import {
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { cn } from '@/lib/utils';
 import { SmartImage } from './smart-image';
+import { Icon } from './icon';
 import { Dropdown } from './dropdown';
 import { useAppStore } from '@/lib/store';
 import {
@@ -233,10 +234,35 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
 
   return (
     <div className="flex flex-col h-full min-h-0">
-      {/* 顶部一体式工具栏：视图切换 + 搜索框 + 排序 + 测活 */}
-      <div className="px-3 pt-2.5 pb-2 border-b border-line/60 space-y-2 shrink-0">
-        <div className="flex items-center gap-1.5">
-          <div className="flex bg-chip rounded-xl p-0.5 shrink-0">
+      {/* 两行工具栏：整行搜索 + 左筛选 / 右排序与测速；无频道时整体收起 */}
+      {channels.length > 0 && (
+        <div className="px-3 pt-2.5 pb-2 border-b border-line/60 space-y-2 shrink-0">
+        <div className="relative">
+          <Icon
+            name="search"
+            className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-faint"
+          />
+          <input
+            className="input w-full !py-2 !pl-9 !pr-9 text-xs"
+            placeholder="搜索频道名或分组…"
+            value={keyword}
+            maxLength={60}
+            onChange={(e) => setKeyword(e.target.value)}
+          />
+          {keyword && (
+            <button
+              type="button"
+              aria-label="清空搜索"
+              className="pressable absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-faint hover:text-content"
+              onClick={() => setKeyword('')}
+            >
+              <Icon name="close" className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="flex min-w-0 flex-1 overflow-x-auto hide-scrollbar bg-chip rounded-xl p-0.5">
             {(
               [
                 ['all', `全部${channels.length ? ` ${channels.length}` : ''}`],
@@ -248,7 +274,7 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
                 key={v}
                 type="button"
                 className={cn(
-                  'px-2.5 py-1 rounded-lg text-xs font-medium transition-colors num',
+                  'shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg text-xs font-medium transition-colors num',
                   view === v ? 'bg-surface-raised text-accent shadow-sm' : 'text-muted hover:text-content'
                 )}
                 onClick={() => setView(v)}
@@ -258,60 +284,30 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
             ))}
           </div>
 
-          <input
-            className="input flex-1 min-w-0 !py-1.5 !px-3 text-xs"
-            placeholder="搜台名 / 分组..."
-            value={keyword}
-            maxLength={60}
-            onChange={(e) => setKeyword(e.target.value)}
-          />
-
-          <Dropdown
-            className="shrink-0 [&>button]:!py-1.5 [&>button]:!px-2.5 [&>button]:text-xs"
-            value={sortMode}
-            ariaLabel="排序方式"
-            onChange={(v) => setSortMode(v as LiveSortMode)}
-            options={[
-              { value: 'default', label: '默认' },
-              { value: 'name', label: '名称' },
-              { value: 'group', label: '分组' },
-              { value: 'probe', label: '可用优先' },
-              { value: 'recent', label: '最近看' },
-            ]}
-          />
-        </div>
-
-        {/* 分组横向滑动胶囊 + 测活控制 */}
-        <div className="flex items-center gap-1.5">
-          {view === 'all' && groups.length > 0 && (
-            <div className="relative flex-1 min-w-0">
-              <div
-                ref={chipStrip.ref}
-                onPointerDown={chipStrip.onPointerDown}
-                onClickCapture={chipStrip.onClickCapture}
-                className="flex gap-1.5 overflow-x-auto hide-scrollbar select-none"
-              >
-                <GroupChip active={!group} label="全部分组" onClick={() => setGroup('')} />
-                {groups.map((g) => (
-                  <GroupChip key={g} active={group === g} label={g} onClick={() => setGroup(g === group ? '' : g)} />
-                ))}
-              </div>
-              {chipStrip.edges.right && (
-                <div className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-page to-transparent" />
-              )}
-            </div>
-          )}
-
-          <div className="flex items-center gap-1 ml-auto shrink-0">
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            <Dropdown
+              className="[&>button]:!py-1.5 [&>button]:!px-2.5 [&>button]:text-xs"
+              value={sortMode}
+              ariaLabel="排序方式"
+              onChange={(v) => setSortMode(v as LiveSortMode)}
+              options={[
+                { value: 'default', label: '默认' },
+                { value: 'name', label: '名称' },
+                { value: 'group', label: '分组' },
+                { value: 'probe', label: '可用优先' },
+                { value: 'recent', label: '最近看' },
+              ]}
+            />
             <button
               type="button"
-              className="btn-ghost btn-sm !py-1 !px-2.5 !min-h-[28px] text-[11px]"
+              className="btn-ghost btn-sm !py-1 !px-2.5 !min-h-[28px] text-[11px] whitespace-nowrap"
               disabled={isProbing || filtered.length === 0}
+              title={isProbing && probeProgress ? formatProbeProgress(probeProgress) : '检测当前列表频道可用性'}
               onClick={() => void probe(filtered)}
             >
-              {isProbing && probeProgress ? formatProbeProgress(probeProgress) : '检测'}
+              {isProbing ? '测速中' : '测速'}
             </button>
-            {isProbing ? (
+            {isProbing && (
               <button
                 type="button"
                 className="btn-ghost btn-sm !py-1 !px-2 !min-h-[28px] text-[11px]"
@@ -319,39 +315,63 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
               >
                 停止
               </button>
-            ) : (
-              probeResults.size > 0 && (
-                <>
-                  <button
-                    type="button"
-                    className={cn(
-                      'px-2 py-1 rounded-full text-[11px] font-medium border num',
-                      aliveFilter === 'green'
-                        ? 'bg-accent text-on-accent border-accent'
-                        : 'bg-chip text-muted border-line/60'
-                    )}
-                    onClick={() => setAliveFilter((v) => (v === 'green' ? 'off' : 'green'))}
-                  >
-                    秒播 {aliveCounts.green}
-                  </button>
-                  <button
-                    type="button"
-                    className="px-2 py-1 rounded-full text-[11px] bg-chip text-faint"
-                    onClick={() => {
-                      clearProbe();
-                      setAliveFilter('off');
-                    }}
-                  >
-                    清除
-                  </button>
-                </>
-              )
             )}
           </div>
         </div>
 
+        {((view === 'all' && groups.length > 0) || (probeResults.size > 0 && !isProbing)) && (
+          <div className="flex items-center gap-1.5 min-w-0">
+            {view === 'all' && groups.length > 0 && (
+              <div className="relative flex-1 min-w-0">
+                <div
+                  ref={chipStrip.ref}
+                  onPointerDown={chipStrip.onPointerDown}
+                  onClickCapture={chipStrip.onClickCapture}
+                  className="flex gap-1.5 overflow-x-auto hide-scrollbar select-none"
+                >
+                  <GroupChip active={!group} label="全部分组" onClick={() => setGroup('')} />
+                  {groups.map((g) => (
+                    <GroupChip key={g} active={group === g} label={g} onClick={() => setGroup(g === group ? '' : g)} />
+                  ))}
+                </div>
+                {chipStrip.edges.right && (
+                  <div className="pointer-events-none absolute inset-y-0 right-0 w-5 bg-gradient-to-l from-page to-transparent" />
+                )}
+              </div>
+            )}
+
+            {probeResults.size > 0 && !isProbing && (
+              <div className="ml-auto flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  className={cn(
+                    'px-2 py-1 rounded-full text-[11px] font-medium border num',
+                    aliveFilter === 'green'
+                      ? 'bg-accent text-on-accent border-accent'
+                      : 'bg-chip text-muted border-line/60'
+                  )}
+                  onClick={() => setAliveFilter((v) => (v === 'green' ? 'off' : 'green'))}
+                >
+                  秒播 {aliveCounts.green}
+                </button>
+                <button
+                  type="button"
+                  className="px-2 py-1 rounded-full text-[11px] bg-chip text-faint"
+                  onClick={() => {
+                    clearProbe();
+                    setAliveFilter('off');
+                  }}
+                >
+                  清除
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {probeHint && <p className="text-[11px] text-faint">{probeHint}</p>}
-      </div>
+        </div>
+      )}
 
       {/* 虚拟滚动频道列表 */}
       <div
@@ -370,7 +390,7 @@ export function LiveChannelList({ channels, groups, currentUrl, onSelect, onFilt
                 : view === 'recent'
                   ? '暂无最近观看的频道'
                   : channels.length === 0
-                    ? '暂无频道，请先在「我的 → 数据源与订阅」中添加直播源'
+                    ? '暂无可用频道，请确认直播源已启用后重新拉取'
                     : aliveFilter !== 'off' && probeResults.size > 0
                       ? '没有符合筛选的秒播频道，可点击取消筛选'
                       : '没有匹配的频道'

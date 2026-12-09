@@ -76,11 +76,37 @@ describe('download-saver · App 壳原生保存', () => {
     expect(target.getSavedPath?.()).toBe('/storage/emulated/0/Download/demo.mp4');
   });
 
-  it('abort 调原生 saveAbort', async () => {
+  it('abort 只在已打开自己的句柄时才调原生 saveAbort', async () => {
     const calls = installBridge();
     const target = nativeSaveTarget('x.mp4');
+    await target.write(new Uint8Array([1]));
     await target.abort();
-    expect(calls).toEqual(['abort']);
+    expect(calls).toEqual(['begin:x.mp4', 'chunk:AQ==', 'abort']);
+  });
+
+  it('未打开过的 target 调 abort 是 no-op（不能影响别的任务）', async () => {
+    const calls = installBridge();
+    const target = nativeSaveTarget('never-opened.mp4');
+    await target.abort();
+    expect(calls).toEqual([]);
+  });
+
+  it('抢不到槽位的任务 abort 时不能误关另一个任务的文件句柄', async () => {
+    const calls = installBridge();
+    const first = nativeSaveTarget('第 1 集.mp4');
+    await first.write(new Uint8Array([1, 2, 3]));
+
+    const second = nativeSaveTarget('第 2 集.mp4');
+    // 没抢到槽位：write 抛错后调用方会在 finally 里 abort
+    await expect(second.write(new Uint8Array([4]))).rejects.toThrow('另一个保存任务正在进行');
+    await second.abort();
+
+    // 关键：第一条任务仍在写，不能被 saveAbort 关掉
+    expect(calls).not.toContain('abort');
+    expect(nativeSaveBusy()).toBe(true);
+    await first.write(new Uint8Array([5]));
+    await first.close();
+    expect(calls.at(-1)).toBe('end');
   });
 
   it('无原生桥：能力退回 memory（没有 showSaveFilePicker 的 WebView/浏览器）', () => {

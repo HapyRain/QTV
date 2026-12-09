@@ -3,81 +3,83 @@
 @tailwind utilities;
 
 /*
- * QTV 设计系统（与桌面 10/11 同一套 token）
- * - 深色：纯黑画布 + 白主按钮 + 蓝强调色；
- * - 浅色：暖白纸感 (#f4f2ed) + 白色卡片 + 蓝主按钮。
+ * QTV v2.0 Spatial Cinema OS 设计系统
+ * - 深色（Obsidian Cinema）：深邃黑曜石画布 + 环境影院微光 + 液态磨砂玻璃高光描边；
+ * - 浅色（Warm Alabaster Glass）：暖雪花石膏画布 + 光学通透白玻璃卡片 + 深蓝宝石强调色。
  */
 :root {
-  --c-page: 244 242 237;           /* #f4f2ed 暖白纸 */
+  --c-page: 245 243 238;           /* #f5f3ee 暖雪花石膏 */
   --c-surface: 255 255 255;        /* #ffffff 主面板 */
   --c-surface-raised: 255 255 255; /* #ffffff 浮层/BottomSheet */
   --c-card: 255 255 255;           /* #ffffff 卡片 */
-  --c-chip: 236 233 226;           /* #ece9e2 胶囊/控件底 */
-  --c-hover: 231 227 219;          /* #e7e3db 按压/激活态 */
-  --c-line: 224 219 210;           /* #e0dbd2 极细分隔线 */
-  --c-content: 22 24 29;           /* #16181d 主文本 */
-  --c-muted: 92 98 112;            /* #5c6270 次级文本 */
-  --c-faint: 141 146 156;          /* #8d929c 三级辅助文本 */
-  --c-accent: 10 132 255;          /* #0a84ff */
-  --c-accent-hover: 6 110 220;     /* #066edc */
+  --c-chip: 235 232 225;           /* #ebe8e1 胶囊/控件底 */
+  --c-hover: 228 224 216;          /* #e4e0d8 按压/激活态 */
+  --c-line: 218 213 204;           /* #dad5cc 极细光学分隔线 */
+  --c-content: 18 21 28;           /* #12151c 主文本 */
+  --c-muted: 84 91 106;            /* #545b6a 次级文本 */
+  --c-faint: 134 140 152;          /* #868c98 三级辅助文本 */
+  --c-accent: 0 113 227;           /* #0071e3 深蓝宝石 */
+  --c-accent-hover: 0 96 196;      /* #0060c4 */
   --c-on-accent: 255 255 255;
   --c-danger: 215 45 45;
   --c-danger-hover: 180 32 32;
-  --c-success: 47 158 107;
-  --c-warning: 200 138 20;
-  --c-info: 10 132 255;
-  --c-rating: 185 138 60;
+  --c-success: 34 154 102;
+  --c-warning: 198 134 18;
+  --c-info: 0 113 227;
+  --c-rating: 186 132 42;
   --c-danger-solid: 185 28 28;
   --c-success-solid: 15 130 78;
   --c-warning-solid: 180 95 6;
   --c-info-solid: 10 116 170;
-  --r-card: 18px;
-  --r-field: 14px;
+  --r-card: 20px;
+  --r-field: 15px;
   --r-ctl: 999px;
-  --shadow-1: 0 2px 8px rgb(30 35 45 / 0.05), 0 12px 32px rgb(30 35 45 / 0.07);
-  --shadow-2: 0 4px 14px rgb(30 35 45 / 0.08), 0 22px 48px rgb(30 35 45 / 0.12);
-  --glow-accent: 0 8px 26px rgb(var(--c-accent) / 0.28);
+  --shadow-1: 0 1px 2px rgb(18 24 38 / 0.04), 0 8px 24px -6px rgb(18 24 38 / 0.08);
+  --shadow-2: 0 6px 18px rgb(18 24 38 / 0.08), 0 24px 56px -12px rgb(18 24 38 / 0.14);
+  --glow-accent: 0 8px 26px -4px rgb(0 113 227 / 0.36);
+  --specular-rim: inset 0 1px 0 rgb(255 255 255 / 0.92), inset 0 0 0 1px rgb(18 24 38 / 0.05);
   --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snap: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-1: 180ms;
-  --dur-2: 280ms;
+  --dur-2: 300ms;
   color-scheme: light;
 }
 
 .dark {
-  /* 纯黑影院底 + 中性表面；强调色统一为蓝 */
-  --c-page: 0 0 0;                 /* #000000 */
-  --c-surface: 16 16 18;           /* #101012 */
-  --c-surface-raised: 21 21 24;    /* #151518 */
-  --c-card: 18 18 20;              /* #121214 */
-  --c-chip: 30 30 34;              /* #1e1e22 */
-  --c-hover: 40 40 45;             /* #28282d */
-  --c-line: 45 45 50;              /* #2d2d32 */
-  --c-content: 244 247 251;        /* #f4f7fb */
-  --c-muted: 154 163 173;          /* #9aa3ad */
-  --c-faint: 108 113 122;          /* #6c717a */
-  --c-accent: 95 184 255;          /* #5fb8ff */
-  --c-accent-hover: 140 210 255;   /* #8cd2ff */
-  --c-on-accent: 4 18 31;          /* #04121f */
-  --c-danger: 255 90 90;
-  --c-danger-hover: 255 130 130;
-  --c-success: 52 199 140;
-  --c-warning: 230 170 70;
-  --c-info: 95 184 255;
-  --c-rating: 232 195 126;
+  /* Obsidian Cinema：深邃黑曜石画布 + 光学通透玻璃层 */
+  --c-page: 5 7 12;                /* #05070c */
+  --c-surface: 14 17 24;           /* #0e1118 */
+  --c-surface-raised: 20 24 34;    /* #141822 */
+  --c-card: 16 19 27;              /* #10131b */
+  --c-chip: 26 31 43;              /* #1a1f2b */
+  --c-hover: 36 42 57;             /* #242a39 */
+  --c-line: 44 52 70;              /* #2c3446 */
+  --c-content: 244 247 252;        /* #f4f7fc */
+  --c-muted: 156 167 184;          /* #9ca7b8 */
+  --c-faint: 104 114 132;          /* #687284 */
+  --c-accent: 96 184 255;          /* #60b8ff */
+  --c-accent-hover: 144 212 255;   /* #90d4ff */
+  --c-on-accent: 4 16 28;          /* #04101c */
+  --c-danger: 255 96 106;
+  --c-danger-hover: 255 134 142;
+  --c-success: 56 211 154;
+  --c-warning: 240 184 76;
+  --c-info: 96 184 255;
+  --c-rating: 242 200 116;
   --c-danger-solid: 190 18 60;
   --c-success-solid: 5 150 105;
   --c-warning-solid: 180 83 9;
   --c-info-solid: 2 132 199;
-  --shadow-1: 0 2px 6px rgb(0 0 0 / 0.45), 0 14px 36px rgb(0 0 0 / 0.55);
-  --shadow-2: 0 6px 18px rgb(0 0 0 / 0.55), 0 26px 64px rgb(0 0 0 / 0.7);
-  --glow-accent: 0 8px 28px rgb(95 184 255 / 0.32);
+  --shadow-1: 0 2px 8px rgb(0 0 0 / 0.5), 0 16px 38px -10px rgb(0 0 0 / 0.65);
+  --shadow-2: 0 8px 24px rgb(0 0 0 / 0.6), 0 32px 72px -16px rgb(0 0 0 / 0.82);
+  --glow-accent: 0 8px 30px -4px rgb(var(--c-accent) / 0.42);
+  --specular-rim: inset 0 1px 0 rgb(255 255 255 / 0.11), inset 0 0 0 1px rgb(255 255 255 / 0.04);
   color-scheme: dark;
 }
 
 html,
 body {
   @apply bg-page text-content antialiased;
-  /* 移动端原生应用化：禁止非输入区长按选字出现蓝色选区 */
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
@@ -90,11 +92,13 @@ textarea,
   user-select: text;
 }
 
-.dark body {
-  background: #000;
-}
-
+/* 环境影院光场背景：微妙的大气径向漫反射，彻底告别死黑平面 */
 body {
+  background-color: rgb(var(--c-page));
+  background-image:
+    radial-gradient(80% 50% at 15% -5%, rgb(var(--c-accent) / 0.08), transparent 60%),
+    radial-gradient(60% 45% at 88% 0%, rgb(129 140 248 / 0.06), transparent 58%);
+  background-attachment: fixed;
   font-family: 'MiSans', 'HarmonyOS Sans SC', 'PingFang SC', -apple-system, BlinkMacSystemFont,
     'Segoe UI', Roboto, 'Noto Sans SC', sans-serif;
   overscroll-behavior-y: contain;
@@ -102,6 +106,53 @@ body {
   padding-left: max(env(safe-area-inset-left), 0px);
   padding-right: max(env(safe-area-inset-right), 0px);
 }
+
+.dark body {
+  background-color: #05070c;
+  background-image:
+    radial-gradient(75% 48% at 18% -6%, rgb(56 189 248 / 0.11), transparent 62%),
+    radial-gradient(65% 42% at 86% -4%, rgb(99 102 241 / 0.09), transparent 60%);
+}
+
+/*
+ * Windows 桌面壳的「启动透明」——只在启动仪式期间生效。
+ *
+ * 窗口是无边框真透明窗（见 windows/main.mjs 的 transparent:true），
+ * 页面 alpha=0 的地方会直接看到桌面。启动时我们希望只看到一个 Q 浮在桌面上，
+ * 所以仅在 `qtv-booting`（启动仪式进行中）和 `qtv-preload`（首帧前隐藏期）
+ * 清空背景。
+ *
+ * 启动仪式结束、进入正常首页后必须恢复主题底色，否则动画一结束整个 UI 就
+ * 糊在桌面壁纸上（这个 bug 已经实测复现过：搜索框、问候语全飘在壁纸上）。
+ *
+ * 注意：这里必须显式写出 `.qtv-zen-body` 组合并提高特异性——首页挂载后
+ * `<html>` 上同时存在 qtv-booting 与 qtv-zen-body，而后者那条
+ * `html.qtv-desktop.qtv-zen-body .desktop-main.qtv-zen-main`（0,4,0）
+ * 会盖掉只写 `.qtv-booting` 的规则（0,3,0），导致启动期仍是不透明色。
+ * 也不要写 `:not(.qtv-ready)` —— `.qtv-ready` 从未被添加，会命中所有页面。
+ */
+html.qtv-desktop.qtv-booting,
+html.qtv-desktop.qtv-booting body,
+html.qtv-desktop.qtv-preload,
+html.qtv-desktop.qtv-preload body,
+html.qtv-desktop.qtv-booting.qtv-zen-body,
+html.qtv-desktop.qtv-booting.qtv-zen-body body {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+html.qtv-desktop.qtv-booting .desktop-main,
+html.qtv-desktop.qtv-booting .desktop-main.qtv-zen-main,
+html.qtv-desktop.qtv-booting.qtv-zen-body .desktop-main.qtv-zen-main {
+  background: transparent !important;
+}
+
+/*
+ * 注意：不要在这里给 `.desktop-main.qtv-zen-main` 铺不透明底色。
+ * 四套主题的径向光场与 precision 的 40px 网格都画在 body 上（holographic.css），
+ * 而 .desktop-main 是 body 的子节点且铺满视口——给它上实色会把主题底纹整块盖死，
+ * 只剩一块纯色板。启动结束后 body 本身就已经是不透明的 --c-page / 主题底色，
+ * 不需要舞台再兜一层。
+ */
 
 button,
 a,
@@ -118,17 +169,40 @@ a,
   padding-right: max(env(safe-area-inset-right), 0px);
 }
 
+/* 移动端 WebView 在系统字体放大时可能产生横向溢出：
+   绝对定位的 Q 会随页面横向滚动偏移，而 fixed 底栏不动。
+   直接禁用整页横向滚动，顶栏则允许标题收缩、右侧胶囊不收缩。 */
+html,
+body {
+  overflow-x: hidden;
+}
+
 .safe-top {
-  padding-top: max(env(safe-area-inset-top), 0px);
+  /* Android 15+ 强制 edge-to-edge 时 WebView 的 env(safe-area-inset-top) 可能为 0，
+     用状态栏高度的保守值兜底；iOS 刘海屏仍取更大的真实 inset。 */
+  padding-top: 24px;
+  padding-top: max(env(safe-area-inset-top), 24px);
+}
+
+/* 安全区 + 额外顶部间距。
+   直接写 `safe-top pt-3` 会被后加载的 Tailwind pt-* 覆盖（utilities 在 components 之后），
+   需要额外内边距时用这些类，把两段间距合并在同一条声明里。 */
+.safe-top-sm {
+  padding-top: 36px;
+  padding-top: calc(max(env(safe-area-inset-top), 24px) + 12px);
+}
+
+.safe-top-md {
+  padding-top: 40px;
+  padding-top: calc(max(env(safe-area-inset-top), 24px) + 16px);
 }
 
 .safe-bottom {
   padding-bottom: max(env(safe-area-inset-bottom), 0px);
 }
 
-/* 底部导航栏留白高度：64px 导航 + 底部手势安全区 */
 .pb-tabbar {
-  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
 }
 
 .min-h-screen-safe {
@@ -140,7 +214,7 @@ a,
   .card {
     @apply overflow-hidden border border-line/60 bg-card;
     border-radius: var(--r-card);
-    box-shadow: var(--shadow-1);
+    box-shadow: var(--shadow-1), var(--specular-rim);
     transition:
       transform var(--dur-1) var(--ease-spring),
       box-shadow var(--dur-2) var(--ease-spring),
@@ -163,14 +237,16 @@ a,
   }
   .btn-primary {
     @apply btn bg-accent text-on-accent hover:bg-accent-hover;
-    box-shadow: var(--glow-accent);
+    box-shadow: var(--glow-accent), inset 0 1px 0 rgb(255 255 255 / 0.35);
   }
   .btn-ghost {
-    @apply btn bg-chip text-muted hover:bg-hover hover:text-content;
+    @apply btn bg-chip/90 text-muted hover:bg-hover hover:text-content;
+    box-shadow: var(--specular-rim);
   }
   .input {
-    @apply border border-line/75 bg-chip/85 px-3.5 py-2.5 text-sm text-content placeholder:text-faint;
+    @apply border border-line/75 bg-chip/80 px-3.5 py-2.5 text-sm text-content placeholder:text-faint;
     border-radius: var(--r-field);
+    box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.14);
     @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 focus-visible:border-accent;
   }
   .tag {
@@ -180,7 +256,7 @@ a,
     @apply btn px-3 py-1.5 text-xs;
   }
   .chip {
-    @apply inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs transition-colors;
+    @apply inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs transition-all border border-transparent;
   }
   .scrollbar-thin::-webkit-scrollbar {
     width: 4px;
@@ -197,26 +273,110 @@ a,
     opacity var(--dur-1) ease,
     filter var(--dur-1) ease,
     background-color var(--dur-1) ease,
+    border-color var(--dur-1) ease,
+    box-shadow var(--dur-2) var(--ease-spring),
     color var(--dur-1) ease;
 }
 .pressable:active {
-  transform: scale(0.96);
+  transform: scale(0.965);
 }
 
-/* Apple TV+ / Infuse 磨砂玻璃表面 */
+/* 次世代光学空间卡片：指针光斑反射 + 顶部镜面高光 + 弹簧悬浮 */
+.spatial-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--r-card);
+  border: 1px solid rgb(var(--c-line) / 0.65);
+  background: rgb(var(--c-card) / 0.88);
+  box-shadow: var(--shadow-1), var(--specular-rim);
+  transition:
+    transform var(--dur-2) var(--ease-spring),
+    border-color var(--dur-1) ease,
+    box-shadow var(--dur-2) var(--ease-spring);
+}
+.spatial-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    360px circle at var(--mx, 50%) var(--my, 20%),
+    rgb(var(--c-accent) / 0.16),
+    transparent 55%
+  );
+  transition: opacity 240ms ease;
+  z-index: 3;
+}
+@media (hover: hover) {
+  .spatial-card:hover {
+    transform: translateY(-4px) scale(1.012);
+    border-color: rgb(var(--c-accent) / 0.45);
+    box-shadow: var(--shadow-2), 0 0 0 1px rgb(var(--c-accent) / 0.18), inset 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+  .spatial-card:hover::after {
+    opacity: 1;
+  }
+}
+
+/* Liquid Glass 光学磨砂表面 */
 .glass {
-  background: rgb(var(--c-surface) / 0.78);
-  backdrop-filter: blur(24px) saturate(1.8);
-  -webkit-backdrop-filter: blur(24px) saturate(1.8);
+  background: rgb(var(--c-surface) / 0.72);
+  backdrop-filter: blur(28px) saturate(1.9);
+  -webkit-backdrop-filter: blur(28px) saturate(1.9);
+  box-shadow: var(--specular-rim);
 }
 
 .glass-pill {
-  background: rgb(var(--c-surface-raised) / 0.85);
-  backdrop-filter: blur(28px) saturate(1.9);
-  -webkit-backdrop-filter: blur(28px) saturate(1.9);
+  background: rgb(var(--c-surface-raised) / 0.78);
+  backdrop-filter: blur(34px) saturate(2.1);
+  -webkit-backdrop-filter: blur(34px) saturate(2.1);
   box-shadow:
-    0 10px 36px rgb(0 0 0 / 0.45),
-    inset 0 1px 0 rgb(255 255 255 / 0.08);
+    0 14px 40px rgb(0 0 0 / 0.48),
+    0 2px 8px rgb(0 0 0 / 0.28),
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    inset 0 -1px 0 rgb(255 255 255 / 0.04);
+}
+:root:not(.dark) .glass-pill {
+  background: rgb(255 255 255 / 0.84);
+  box-shadow:
+    0 12px 34px rgb(18 24 38 / 0.12),
+    0 2px 6px rgb(18 24 38 / 0.06),
+    inset 0 1px 0 rgb(255 255 255 / 0.96);
+}
+
+/* 移动端悬浮搜索胶囊 */
+.mobile-search-shell {
+  background: rgb(var(--c-surface-raised) / 0.82);
+  backdrop-filter: blur(24px) saturate(1.8);
+  -webkit-backdrop-filter: blur(24px) saturate(1.8);
+  border: 1px solid rgb(var(--c-line) / 0.75);
+  box-shadow: var(--shadow-1), var(--specular-rim);
+  transition: border-color var(--dur-1) ease, box-shadow var(--dur-2) var(--ease-spring);
+}
+.mobile-search-shell:focus-within {
+  border-color: rgb(var(--c-accent) / 0.8);
+  box-shadow: var(--shadow-1), 0 0 0 3px rgb(var(--c-accent) / 0.18), var(--specular-rim);
+}
+
+/* 移动端精选 Hero 环境光晕 */
+.mobile-hero-wrap {
+  position: relative;
+  isolation: isolate;
+}
+.mobile-hero-aura {
+  position: absolute;
+  inset: 14px 16px -14px;
+  z-index: -1;
+  border-radius: 28px;
+  overflow: hidden;
+  filter: blur(36px) saturate(1.7);
+  opacity: 0.45;
+  transform: translateZ(0);
+  pointer-events: none;
+}
+:root:not(.dark) .mobile-hero-aura {
+  opacity: 0.22;
 }
 
 .num {
@@ -231,7 +391,6 @@ a,
   display: none;
 }
 
-/* 页面级滚动（html/body）不画 Chromium 滚动条：WebView 里右侧那条灰滑块很出戏 */
 html,
 body {
   scrollbar-width: none;
@@ -276,7 +435,6 @@ body::-webkit-scrollbar {
   to { opacity: 1; transform: none; }
 }
 
-/* 灵动岛胶囊入场与退场动画 */
 .island-in {
   animation: island-in 0.42s cubic-bezier(0.18, 1.15, 0.32, 1) both;
 }
@@ -307,7 +465,6 @@ body::-webkit-scrollbar {
   box-shadow: var(--glow-accent);
 }
 
-/* 映画流光渐变文字 */
 .brand-gradient {
   background: linear-gradient(108deg, #38bdf8 0%, #818cf8 52%, #f472b6 100%);
   -webkit-background-clip: text;
@@ -491,32 +648,28 @@ body::-webkit-scrollbar {
 
 .art-video-player {
   font-family: inherit;
+  /* 进度条/滑块/选中态跟随当前主题的主色，而不是写死青色 */
+  --art-theme: rgb(var(--c-accent)) !important;
 }
 .art-video-player .art-settings,
 .art-video-player .art-contextmenus,
 .art-video-player .art-selector-list {
   border-radius: 16px;
   box-shadow: var(--shadow-2);
-  backdrop-filter: blur(20px);
+  backdrop-filter: blur(24px);
 }
 .art-video-player .art-notice {
   border-radius: var(--r-ctl);
 }
 
-
-/* === QTV Windows Native Desktop Design System ===
- * 全部挂在 html.qtv-desktop 下（由 lib/desktop.ts 在桌面壳挂载后添加），
- * 同一套源码在 Android/iOS 上不命中任何一条，移动端排版零影响。 */
+/* === QTV Windows Native Desktop v2.0 Layout Hooks === */
 html.qtv-desktop {
-  --titlebar-h: 48px;
-  --sidebar-w: 216px;
+  --titlebar-h: 52px;
+  --sidebar-w: 228px;
 }
 
 html.qtv-desktop .desktop-titlebar {
   height: var(--titlebar-h);
-  background: rgb(var(--c-surface) / 0.86);
-  backdrop-filter: blur(28px) saturate(1.8);
-  -webkit-backdrop-filter: blur(28px) saturate(1.8);
   -webkit-app-region: drag;
 }
 
@@ -527,18 +680,86 @@ html.qtv-desktop .desktop-no-drag {
 html.qtv-desktop .desktop-sidebar {
   width: var(--sidebar-w);
   top: var(--titlebar-h);
-  background: rgb(var(--c-surface) / 0.76);
-  backdrop-filter: blur(28px) saturate(1.8);
-  -webkit-backdrop-filter: blur(28px) saturate(1.8);
 }
 
 html.qtv-desktop .desktop-main {
   padding-top: var(--titlebar-h);
-  padding-left: var(--sidebar-w);
+  padding-left: 0;
   height: 100vh;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+/* 禅意首页：旧版左栏已移除，内容区占满整窗宽度 */
+html.qtv-desktop .desktop-main.qtv-zen-main {
+  padding-left: 0;
+}
+
+/* ---------- 迷你悬浮窗：只留 16:9 画面 + 悬停浮现的极简控制条 ---------- */
+html.qtv-mini-mode .desktop-main {
+  padding-top: 0 !important;
+  height: 100vh;
+}
+
+html.qtv-mini-mode .desktop-titlebar {
+  height: 28px !important;
+  padding-inline: 6px;
+  opacity: 0;
+  background: transparent !important;
+  border-bottom-color: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: none !important;
+  transition: opacity 0.18s ease, background-color 0.18s ease;
+}
+
+html.qtv-mini-mode .desktop-titlebar:hover {
+  opacity: 1;
+  background: rgb(0 0 0 / 0.55) !important;
+  backdrop-filter: blur(16px) saturate(1.4) !important;
+  -webkit-backdrop-filter: blur(16px) saturate(1.4) !important;
+}
+
+/* 迷你窗里不保留抽屉/返回首页，只留置顶、退出迷你窗与关闭 */
+html.qtv-mini-mode .desktop-titlebar > div:first-child {
+  display: none !important;
+}
+html.qtv-mini-mode .desktop-titlebar button[title='最小化'],
+html.qtv-mini-mode .desktop-titlebar button[title='最大化'],
+html.qtv-mini-mode .desktop-titlebar button[title='向下还原'] {
+  display: none !important;
+}
+
+html.qtv-mini-mode .desktop-watch-shell {
+  padding: 0 !important;
+  height: 100vh;
+}
+html.qtv-mini-mode .desktop-watch-grid {
+  grid-template-columns: minmax(0, 1fr) !important;
+  gap: 0 !important;
+  height: 100vh;
+}
+html.qtv-mini-mode .desktop-watch-sidebar,
+html.qtv-mini-mode .desktop-watch-header,
+html.qtv-mini-mode .desktop-watch-shortcuts {
+  display: none !important;
+}
+html.qtv-mini-mode .desktop-watch-panel {
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: #000 !important;
+}
+html.qtv-mini-mode .desktop-watch-stage {
+  height: 100vh;
+  background: #000;
+}
+html.qtv-mini-mode .desktop-watch-player-frame {
+  width: 100vw;
+  height: 100vh;
+  max-height: none !important;
+  aspect-ratio: auto !important;
 }
 
 html.qtv-desktop .desktop-scroll {
@@ -554,18 +775,18 @@ html.qtv-desktop .desktop-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 html.qtv-desktop .desktop-scroll::-webkit-scrollbar-thumb {
-  background: rgb(var(--c-line) / 0.8);
+  background: rgb(var(--c-line) / 0.75);
   border-radius: 999px;
 }
 html.qtv-desktop .desktop-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgb(var(--c-muted) / 0.7);
+  background: rgb(var(--c-muted) / 0.75);
 }
 
 html.qtv-desktop .acrylic-modal {
-  background: rgb(var(--c-surface-raised) / 0.94);
-  backdrop-filter: blur(36px) saturate(1.9);
-  -webkit-backdrop-filter: blur(36px) saturate(1.9);
-  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  background: rgb(var(--c-surface-raised) / 0.9);
+  backdrop-filter: blur(42px) saturate(2);
+  -webkit-backdrop-filter: blur(42px) saturate(2);
+  box-shadow: 0 28px 88px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
 html.qtv-desktop .kbd-cap {
@@ -575,12 +796,12 @@ html.qtv-desktop .kbd-cap {
   min-width: 24px;
   height: 22px;
   padding: 0 6px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   color: rgb(var(--c-muted));
-  background: rgb(var(--c-chip));
-  border: 1px solid rgb(var(--c-line));
+  background: rgb(var(--c-chip) / 0.9);
+  border: 1px solid rgb(var(--c-line) / 0.9);
   border-bottom-width: 2px;
   border-radius: 6px;
   line-height: 1;
@@ -590,14 +811,14 @@ html.qtv-desktop .win-caption-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 38px;
+  width: 36px;
   height: 30px;
-  border-radius: 6px;
+  border-radius: 8px;
   color: rgb(var(--c-muted));
-  transition: background-color 140ms ease, color 140ms ease;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms var(--ease-spring);
 }
 html.qtv-desktop .win-caption-btn:hover {
-  background: rgb(var(--c-hover));
+  background: rgb(var(--c-hover) / 0.85);
   color: rgb(var(--c-content));
 }
 html.qtv-desktop .win-caption-close:hover {
@@ -607,8 +828,8 @@ html.qtv-desktop .win-caption-close:hover {
 
 html.qtv-desktop .poster-grid-desktop {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
-  gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  gap: 20px;
 }
 
 html.qtv-desktop .history-grid-desktop {
@@ -617,7 +838,6 @@ html.qtv-desktop .history-grid-desktop {
   gap: 14px;
 }
 
-/* 桌面固定列数：只在桌面壳里压过 Tailwind 的响应式列数，移动端仍走原有栅格 */
 html.qtv-desktop .grid-cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 html.qtv-desktop .grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 html.qtv-desktop .grid-cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }

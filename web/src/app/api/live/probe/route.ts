@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { guardRequest, jsonError } from '@/lib/api-guard';
+import { BodyTooLargeError, guardRequest, jsonError, readJsonCapped } from '@/lib/api-guard';
+import { allowLivePrivate } from '@/lib/ssrf';
 import { fetchUpstreamWithMeta } from '@/lib/fetch-utils';
 import { withHostLimit } from '@/lib/host-gate';
 
@@ -148,7 +149,7 @@ async function fetchHeadersOnly(
     timeoutMs,
     retries: 0,
     headers,
-    allowPrivate: true,
+    allowPrivate: allowLivePrivate(),
   });
   const contentType = res.headers.get('content-type') || '';
   const isM3u8 =
@@ -234,7 +235,7 @@ async function measureThroughput(segmentUrl: string, referer?: string): Promise<
         Range: `bytes=0-${THROUGHPUT_BYTES - 1}`,
         ...(referer ? { Referer: referer } : {}),
       },
-      allowPrivate: true,
+      allowPrivate: allowLivePrivate(),
     });
     if (!res.ok || !res.body) return undefined;
     const reader = res.body.getReader();
@@ -493,8 +494,9 @@ export async function POST(req: Request) {
 
   let body: { urls?: unknown };
   try {
-    body = (await req.json()) as { urls?: unknown };
-  } catch {
+    body = await readJsonCapped<{ urls?: unknown }>(req);
+  } catch (err) {
+    if (err instanceof BodyTooLargeError) return jsonError('请求体过大', 413);
     return jsonError('无效请求体', 400);
   }
   if (!Array.isArray(body.urls)) return jsonError('urls 必须为字符串数组', 400);

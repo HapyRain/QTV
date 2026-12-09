@@ -16,31 +16,48 @@ final class LocalHttpServer {
     private(set) var port: UInt16 = 18688
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "org.qtv.ios.httpserver", qos: .userInitiated, attributes: .concurrent)
+    /// 同一 EPG 地址 5 分钟内复用解析结果（XMLTV 动辄几十 MB，切台不应重复下载/解析）
+    private var epgCache: [String: (at: Date, map: [String: [EpgProgram]])] = [:]
+    private let epgCacheLock = NSLock()
 
     func start(preferredPort: UInt16 = 18688) {
         if listener != nil { return }
-        let portsToTry: [UInt16] = [preferredPort, 18689, 18690, 18691, 0]
-        for candidate in portsToTry {
-            do {
-                let params = NWParameters.tcp
-                params.allowLocalEndpointReuse = true
-                params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: candidate) ?? .any)
-                let nwListener = try NWListener(using: params)
-                nwListener.newConnectionHandler = { [weak self] conn in
-                    self?.handleConnection(conn)
-                }
-                nwListener.stateUpdateHandler = { [weak self] state in
-                    if case .ready = state, let actualPort = nwListener.port?.rawValue {
-                        self?.port = actualPort
-                    }
-                }
-                nwListener.start(queue: queue)
-                self.listener = nwListener
-                if candidate != 0 { self.port = candidate }
-                break
-            } catch {
-                continue
+        startTrying(ports: [preferredPort, 18689, 18690, 18691, 0])
+    }
+
+    /// 端口占用时 NWListener 不会在构造阶段抛错，而是异步回调 `.failed`；
+    /// 之前构造成功后直接 break，导致回退端口永远轮不到。这里在 failed 时继续下一个候选。
+    private func startTrying(ports: [UInt16]) {
+        guard let candidate = ports.first else { return }
+        let rest = Array(ports.dropFirst())
+        do {
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: candidate) ?? .any)
+            let nwListener = try NWListener(using: params)
+            nwListener.newConnectionHandler = { [weak self] conn in
+                self?.handleConnection(conn)
             }
+            nwListener.stateUpdateHandler = { [weak self] state in
+                guard let self = self else { return }
+                switch state {
+                case .ready:
+                    if let actualPort = nwListener.port?.rawValue { self.port = actualPort }
+                case .failed:
+                    nwListener.cancel()
+                    if self.listener === nwListener {
+                        self.listener = nil
+                        self.startTrying(ports: rest)
+                    }
+                default:
+                    break
+                }
+            }
+            nwListener.start(queue: queue)
+            self.listener = nwListener
+            if candidate != 0 { self.port = candidate }
+        } catch {
+            startTrying(ports: rest)
         }
     }
 
@@ -97,10 +114,17 @@ final class LocalHttpServer {
 
                 // DNS rebinding 防护：只接受本机 Host。恶意网页把自己的域名解析到
                 // 127.0.0.1 时，Host 头仍是那个域名，在这里被挡掉。
-                let hostName = hostHeader
-                    .split(separator: ":", maxSplits: 1).first.map(String.init)?
-                    .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-                    .lowercased() ?? ""
+                // IPv6 形式是 `[::1]:18688`，不能按第一个冒号切（会切出空串并误拒）。
+                let hostName: String
+                if hostHeader.hasPrefix("["), let close = hostHeader.firstIndex(of: "]") {
+                    hostName = String(hostHeader[hostHeader.index(after: hostHeader.startIndex)..<close])
+                        .lowercased()
+                } else {
+                    hostName = hostHeader
+                        .split(separator: ":", maxSplits: 1).first.map(String.init)?
+                        .trimmingCharacters(in: .whitespaces)
+                        .lowercased() ?? ""
+                }
                 if !["127.0.0.1", "localhost", "::1"].contains(hostName) {
                     self.sendJsonError(conn: conn, code: 400, message: "bad host")
                     return
@@ -146,9 +170,12 @@ final class LocalHttpServer {
 
     private func serveStaticFile(path: String, conn: NWConnection) {
         var rel = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        // 先剥掉 /assets/ 前缀，再统一补 www/：否则 /assets/Info.plist 会变成
+        // "Info.plist" 直接被读到 App Bundle 根目录（www/ 之外的文件）。
         if rel.hasPrefix("assets/") {
             rel = String(rel.dropFirst("assets/".count))
-        } else if !rel.hasPrefix("www/") {
+        }
+        if !rel.hasPrefix("www/") {
             rel = rel.isEmpty ? "www/index.html" : "www/\(rel)"
         }
         if rel == "www" || rel == "www/" {
@@ -159,11 +186,18 @@ final class LocalHttpServer {
             sendJsonError(conn: conn, code: 404, message: "Bundle missing")
             return
         }
+        // 百分号解码后的路径可能带回溯段：拒绝 ".."，并标准化后再次确认仍在资源目录内
+        if rel.split(separator: "/").contains("..") {
+            sendJsonError(conn: conn, code: 404, message: "Not found")
+            return
+        }
+        let basePath = bundleBase.standardizedFileURL.path
 
         let candidates = [rel, "\(rel).html", "\(rel)/index.html", "www/index.html"]
         var foundUrl: URL?
         for c in candidates {
-            let u = bundleBase.appendingPathComponent(c)
+            let u = bundleBase.appendingPathComponent(c).standardizedFileURL
+            guard u.path.hasPrefix(basePath + "/") else { continue }
             var isDir: ObjCBool = false
             if FileManager.default.fileExists(atPath: u.path, isDirectory: &isDir), !isDir.boolValue {
                 foundUrl = u
@@ -237,7 +271,7 @@ final class LocalHttpServer {
 
         switch url.path {
         case "/api/status":
-            let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0"
+            let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "2.0.0"
             sendJson(conn: conn, obj: [
                 "passwordRequired": false,
                 "verified": true,
@@ -259,6 +293,9 @@ final class LocalHttpServer {
                 let v = playerHost?.currentVolume() ?? -1.0
                 sendJson(conn: conn, obj: ["brightness": b, "volume": v])
                 return
+            }
+            if let lap = qParam("liveAllowPrivate") {
+                NetClient.liveAllowPrivate = (lap == "1" || lap.lowercased() == "true")
             }
             DispatchQueue.main.async { [weak self] in
                 if let p = qParam("paused") {
@@ -345,7 +382,7 @@ final class LocalHttpServer {
             handleLiveProbe(bodyObj: bodyObj, stream: qBool("stream"), conn: conn)
 
         case "/api/proxy", "/api/live/stream":
-            handleProxy(targetUrl: qParam("url"), adFilter: qBool("adFilter"), conn: conn)
+            handleProxy(targetUrl: qParam("url"), adFilter: qBool("adFilter"), isLiveStream: url.path == "/api/live/stream", rangeHeader: rangeHeader, conn: conn)
 
         case "/api/local-file":
             handleLocalFile(method: method, path: qParam("path"), rangeHeader: rangeHeader, conn: conn)
@@ -355,7 +392,15 @@ final class LocalHttpServer {
                          start: qParam("pageStart"), count: qParam("pageSize"), conn: conn)
 
         case "/api/hot-list":
-            sendJson(conn: conn, obj: ["items": []])
+            // 网页端按 id 区分榜单；至少把 movie/tv 分开，别再固定返回空数组
+            // 网页端 id 形如 douban_movie_weekly，前缀判断 (hasPrefix("movie")) 永远为假，
+            // 电影榜会恒返回剧集榜。用包含判断。
+            let hotId = qParam("id") ?? ""
+            let hotCollection = hotId.contains("movie") ? "movie" : "tv"
+            handleDouban(collection: hotCollection,
+                         start: qParam("start") ?? qParam("pageStart"),
+                         count: qParam("count") ?? qParam("pageSize"),
+                         conn: conn)
 
         case "/api/bangumi/calendar":
             sendJson(conn: conn, obj: ["days": []])
@@ -629,8 +674,19 @@ final class LocalHttpServer {
             sendJsonError(conn: conn, code: 400, message: "缺少 url 参数")
             return
         }
+        guard let parsed = URL(string: target),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            sendJsonError(conn: conn, code: 400, message: "无效的 url")
+            return
+        }
+        let allowPrivate = NetClient.liveAllowPrivate
+        if NetClient.isBlockedProxyHost(parsed.host, allowPrivate: allowPrivate) {
+            sendJsonError(conn: conn, code: 403, message: "不允许访问私有/保留网络地址")
+            return
+        }
         let format = qParam("format") ?? "json"
-        guard let (text, _) = NetClient.getText(target) else {
+        guard let (text, _) = NetClient.getText(target, followRedirectsManually: true, allowPrivate: allowPrivate) else {
             sendJsonError(conn: conn, code: 502, message: "订阅地址请求失败")
             return
         }
@@ -672,13 +728,43 @@ final class LocalHttpServer {
             sendJsonError(conn: conn, code: 400, message: "缺少 url 参数")
             return
         }
-        let channelId = qParam("channel") ?? ""
-        guard let res = NetClient.getBytes(target, maxBytes: 32 * 1024 * 1024, deadlineMs: 15_000) else {
-            sendJsonError(conn: conn, code: 502, message: "EPG 地址请求失败")
+        guard let parsed = URL(string: target),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            sendJsonError(conn: conn, code: 400, message: "无效的 url")
             return
         }
-        let xmlText = M3uAndXmltvParser.decodeMaybeGzip(res.data)
-        let all = M3uAndXmltvParser.parseXmltv(xmlText)
+        let allowPrivate = NetClient.liveAllowPrivate
+        if NetClient.isBlockedProxyHost(parsed.host, allowPrivate: allowPrivate) {
+            sendJsonError(conn: conn, code: 403, message: "不允许访问私有/保留网络地址")
+            return
+        }
+        let channelId = qParam("channel") ?? ""
+        let force = qParam("force") == "1"
+        epgCacheLock.lock()
+        let cached = force ? nil : epgCache[target]
+        epgCacheLock.unlock()
+        let all: [String: [EpgProgram]]
+        if let cached = cached, Date().timeIntervalSince(cached.at) < 300 {
+            all = cached.map
+        } else {
+            guard let res = NetClient.getBytes(
+                target,
+                maxBytes: 32 * 1024 * 1024,
+                deadlineMs: 15_000,
+                followRedirectsManually: true,
+                allowPrivate: allowPrivate
+            ) else {
+                sendJsonError(conn: conn, code: 502, message: "EPG 地址请求失败")
+                return
+            }
+            let xmlText = M3uAndXmltvParser.decodeMaybeGzip(res.data)
+            all = M3uAndXmltvParser.parseXmltv(xmlText)
+            epgCacheLock.lock()
+            if epgCache.count >= 4 { epgCache.removeAll() }
+            epgCache[target] = (at: Date(), map: all)
+            epgCacheLock.unlock()
+        }
         let programs = all[channelId] ?? []
         let (current, next) = M3uAndXmltvParser.currentAndNext(programs)
         func pgDict(_ p: EpgProgram?) -> Any {
@@ -695,12 +781,26 @@ final class LocalHttpServer {
 
     private func handleLiveProbe(bodyObj: [String: Any], stream: Bool, conn: NWConnection) {
         let urls = ((bodyObj["urls"] as? [String]) ?? []).prefix(50).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let allowPrivate = NetClient.liveAllowPrivate
         var results: [[String: Any]] = []
         for u in urls {
             let t0 = Int64(Date().timeIntervalSince1970 * 1000)
             let isM3u8 = u.components(separatedBy: "?").first?.lowercased().hasSuffix(".m3u8") == true
             let level = isM3u8 ? "manifest" : "head"
-            if let res = NetClient.getBytes(u, maxBytes: 4096, deadlineMs: 4_000) {
+            guard let parsed = URL(string: u),
+                  let scheme = parsed.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https",
+                  !NetClient.isBlockedProxyHost(parsed.host, allowPrivate: allowPrivate) else {
+                results.append(["url": u, "ok": false, "level": level, "error": "不允许访问私有/保留网络地址"])
+                continue
+            }
+            if let res = NetClient.getBytes(
+                u,
+                maxBytes: 4096,
+                deadlineMs: 4_000,
+                followRedirectsManually: true,
+                allowPrivate: allowPrivate
+            ) {
                 let ms = Int64(Date().timeIntervalSince1970 * 1000) - t0
                 results.append(["url": u, "ok": true, "status": res.statusCode, "ms": ms, "level": level])
             } else {
@@ -720,12 +820,30 @@ final class LocalHttpServer {
         }
     }
 
-    private func handleProxy(targetUrl: String?, adFilter: Bool, conn: NWConnection) {
+    private func handleProxy(targetUrl: String?, adFilter: Bool, isLiveStream: Bool, rangeHeader: String?, conn: NWConnection) {
         guard let target = targetUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !target.isEmpty else {
             sendJsonError(conn: conn, code: 400, message: "缺少 url")
             return
         }
-        guard let res = NetClient.getBytes(target, maxBytes: 32 * 1024 * 1024, deadlineMs: 20_000) else {
+        guard let parsed = URL(string: target),
+              let scheme = parsed.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            sendJsonError(conn: conn, code: 400, message: "无效的 url")
+            return
+        }
+        let allowPrivate = isLiveStream && NetClient.liveAllowPrivate
+        if NetClient.isBlockedProxyHost(parsed.host, allowPrivate: allowPrivate) {
+            sendJsonError(conn: conn, code: 403, message: "不允许访问私有/保留网络地址")
+            return
+        }
+        guard let res = NetClient.getBytes(
+            target,
+            maxBytes: 32 * 1024 * 1024,
+            deadlineMs: 20_000,
+            extraHeaders: rangeHeader.flatMap { $0.isEmpty ? nil : ["Range": $0] },
+            followRedirectsManually: true,
+            allowPrivate: allowPrivate
+        ) else {
             sendJsonError(conn: conn, code: 502, message: "上游源请求失败")
             return
         }
@@ -734,11 +852,17 @@ final class LocalHttpServer {
             || ct.lowercased().contains("mpegurl")
         if isM3u8 {
             let text = NetClient.decodeBytes(res.data, contentType: ct)
-            let rewritten = AdFilter.rewriteM3u8Playlist(text, baseUrl: res.finalUrl, adFilter: adFilter)
+            let proxyPath = isLiveStream ? "/api/live/stream" : "/api/proxy"
+            let rewritten = AdFilter.rewriteM3u8Playlist(text, baseUrl: res.finalUrl, adFilter: adFilter, proxyPath: proxyPath)
             sendResponse(conn: conn, status: "200 OK", contentType: "application/vnd.apple.mpegurl; charset=utf-8", body: Data(rewritten.utf8))
             return
         }
-        sendResponse(conn: conn, status: "200 OK", contentType: ct, body: res.data)
+        // 透传 206 与 Content-Range：代理 MP4 无此头就无法拖动进度
+        let status = res.statusCode == 206 ? "206 Partial Content" : "200 OK"
+        var extra: [String] = []
+        if let cr = res.contentRange { extra.append("Content-Range: \(cr)") }
+        extra.append("Accept-Ranges: bytes")
+        sendResponse(conn: conn, status: status, contentType: ct, body: res.data, extraHeaderLines: extra)
     }
 
     private func guessContentType(_ rawUrl: String) -> String {
@@ -894,18 +1018,27 @@ final class LocalHttpServer {
         sendJson(conn: conn, obj: ["error": message], status: status)
     }
 
-    private func sendResponse(conn: NWConnection, status: String, contentType: String, body: Data, cacheControl: String = "no-store") {
-        let header = [
+    private func sendResponse(
+        conn: NWConnection,
+        status: String,
+        contentType: String,
+        body: Data,
+        cacheControl: String = "no-store",
+        extraHeaderLines: [String] = []
+    ) {
+        var lines = [
             "HTTP/1.1 \(status)",
             "Content-Type: \(contentType)",
             "Content-Length: \(body.count)",
             "Access-Control-Allow-Methods: GET, POST, OPTIONS",
             "Access-Control-Allow-Headers: Content-Type",
             "Cache-Control: \(cacheControl)",
-            "Connection: close",
-            "",
-            ""
-        ].joined(separator: "\r\n")
+        ]
+        lines.append(contentsOf: extraHeaderLines)
+        lines.append("Connection: close")
+        lines.append("")
+        lines.append("")
+        let header = lines.joined(separator: "\r\n")
         var payload = Data(header.utf8)
         payload.append(body)
         conn.send(content: payload, isComplete: true, completion: .contentProcessed { _ in

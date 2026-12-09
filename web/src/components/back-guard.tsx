@@ -16,10 +16,15 @@ export function BackGuard() {
   useEffect(() => {
     const closeOverlay = () => {
       try {
-        const hasOverlay = !!document.querySelector('[role="dialog"], [aria-modal="true"]');
-        if (!hasOverlay) return false;
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        return true;
+        const hasOverlay = !!document.querySelector('[role="dialog"], [aria-modal="true"], [role="menu"]');
+        if (hasOverlay) {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          return true;
+        }
+        // 首页投影（搜索/直播/设置内嵌面板）不是路由，返回键应先把投影收回极简首页
+        const closeProjection = (window as unknown as { __qtvCloseProjection?: () => boolean })
+          .__qtvCloseProjection;
+        return Boolean(closeProjection?.());
       } catch {
         return false;
       }

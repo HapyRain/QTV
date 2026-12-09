@@ -3,78 +3,188 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 
 /**
- * 主题上下文：light / dark / system，持久化到 localStorage，默认 dark。
- * html 上的 .dark 类由 layout 中的内联脚本先行设置（避免首屏闪烁），此处负责后续切换。
+ * QTV v2.0.0 四主题视觉系统（默认：星晖白昼 gemini 浅色主题）
+ * - gemini: 星晖白昼（Google Expressive 晨雾瓷白浅色）
+ * - optical: 光刻影院（暖琥珀钨丝暗室）
+ * - liquid: 液态曜石（深邃极光棱镜玻璃）
+ * - precision: 精密仪光（炭灰网格与信号橙熔岩）
  */
 
 export type ThemeChoice = 'light' | 'dark' | 'system';
+export type VisualTheme = 'gemini' | 'optical' | 'liquid' | 'precision';
+
+export interface VisualThemeMeta {
+  id: VisualTheme;
+  name: string;
+  en: string;
+  mode: 'light' | 'dark';
+  desc: string;
+  swatches: [string, string, string];
+}
+
+export const VISUAL_THEMES: VisualThemeMeta[] = [
+  {
+    id: 'gemini',
+    name: '星晖白昼',
+    en: 'Gemini Prism',
+    mode: 'light',
+    desc: '晨雾瓷白玻璃与彩虹棱镜色散，默认浅色主题',
+    swatches: ['#f4f7ff', '#4285f4', '#ec4899'],
+  },
+  {
+    id: 'optical',
+    name: '光刻影院',
+    en: 'Optical Cinema',
+    mode: 'dark',
+    desc: '深邃暗室与暖琥珀放映机光束，静谧耐看',
+    swatches: ['#0a0a0d', '#f2b35e', '#e8f1ff'],
+  },
+  {
+    id: 'liquid',
+    name: '液态曜石',
+    en: 'Liquid Prism',
+    mode: 'dark',
+    desc: '液态折射玻璃与 2.5D 棱镜蝴蝶，灵动空间感',
+    swatches: ['#070a16', '#38bdf8', '#c084fc'],
+  },
+  {
+    id: 'precision',
+    name: '精密仪光',
+    en: 'Precision HUD',
+    mode: 'dark',
+    desc: '精密网格刻度与熔岩地缝呼吸脉冲，硬核工业风',
+    swatches: ['#0e0f12', '#ff5a1f', '#d4dae3'],
+  },
+];
+
+export const DEFAULT_VISUAL_THEME: VisualTheme = 'gemini';
 const STORAGE_KEY = 'libretv-theme';
+const VISUAL_STORAGE_KEY = 'qtv-visual-theme';
+const LAST_DARK_KEY = 'qtv-last-dark-theme';
+
+function isValidVisualTheme(v: string | null): v is VisualTheme {
+  return v === 'gemini' || v === 'optical' || v === 'liquid' || v === 'precision';
+}
 
 interface ThemeContextValue {
   theme: ThemeChoice;
   resolved: 'light' | 'dark';
+  visualTheme: VisualTheme;
   setTheme: (t: ThemeChoice) => void;
+  setVisualTheme: (v: VisualTheme) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
-  theme: 'dark',
-  resolved: 'dark',
+  theme: 'light',
+  resolved: 'light',
+  visualTheme: DEFAULT_VISUAL_THEME,
   setTheme: () => {},
+  setVisualTheme: () => {},
 });
 
 export function useTheme(): ThemeContextValue {
   return useContext(ThemeContext);
 }
 
-function systemPrefersDark(): boolean {
-  return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
-}
-
-function apply(choice: ThemeChoice): 'light' | 'dark' {
-  const resolved = choice === 'system' ? (systemPrefersDark() ? 'dark' : 'light') : choice;
-  document.documentElement.classList.toggle('dark', resolved === 'dark');
-  return resolved;
+function applyVisualTheme(vt: VisualTheme): 'light' | 'dark' {
+  const isDark = vt !== 'gemini';
+  if (typeof document !== 'undefined') {
+    document.documentElement.setAttribute('data-qtv-theme', vt);
+    document.documentElement.classList.toggle('dark', isDark);
+  }
+  return isDark ? 'dark' : 'light';
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setThemeState] = useState<ThemeChoice>('dark');
-  const [resolved, setResolved] = useState<'light' | 'dark'>('dark');
+  const [visualTheme, setVisualThemeState] = useState<VisualTheme>(DEFAULT_VISUAL_THEME);
+  const [resolved, setResolved] = useState<'light' | 'dark'>('light');
 
   useEffect(() => {
-    const raw = (localStorage.getItem(STORAGE_KEY) as ThemeChoice | null) || 'dark';
-    // 两态化后不再有「跟随系统」：旧数据里的 system 归一为深色
-    const stored: ThemeChoice = raw === 'system' ? 'dark' : raw;
-    if (raw === 'system') localStorage.setItem(STORAGE_KEY, 'dark');
-    setThemeState(stored);
-    setResolved(apply(stored));
-
-    const media = window.matchMedia('(prefers-color-scheme: dark)');
-    const onChange = () => {
-      const current = (localStorage.getItem(STORAGE_KEY) as ThemeChoice | null) || 'dark';
-      if (current === 'system') {
-        setResolved(apply('system'));
+    try {
+      const savedVisual = localStorage.getItem(VISUAL_STORAGE_KEY);
+      if (isValidVisualTheme(savedVisual)) {
+        setVisualThemeState(savedVisual);
+        setResolved(applyVisualTheme(savedVisual));
+        return;
       }
-    };
-    media.addEventListener('change', onChange);
-    return () => media.removeEventListener('change', onChange);
+      // 首次进入 v2.0.0 默认采用星晖白昼（gemini）浅色主题
+      localStorage.setItem(VISUAL_STORAGE_KEY, DEFAULT_VISUAL_THEME);
+      localStorage.setItem(STORAGE_KEY, 'light');
+      setVisualThemeState(DEFAULT_VISUAL_THEME);
+      setResolved(applyVisualTheme(DEFAULT_VISUAL_THEME));
+    } catch {
+      setResolved(applyVisualTheme(DEFAULT_VISUAL_THEME));
+    }
   }, []);
 
-  const setTheme = useCallback((t: ThemeChoice) => {
-    localStorage.setItem(STORAGE_KEY, t);
-    setThemeState(t);
-    setResolved(apply(t));
+  const setVisualTheme = useCallback((vt: VisualTheme) => {
+    const mode = applyVisualTheme(vt);
+    setVisualThemeState(vt);
+    setResolved(mode);
+    try {
+      localStorage.setItem(VISUAL_STORAGE_KEY, vt);
+      localStorage.setItem(STORAGE_KEY, mode);
+      if (vt !== 'gemini') {
+        localStorage.setItem(LAST_DARK_KEY, vt);
+      }
+    } catch {
+      /* ignore */
+    }
   }, []);
 
-  return <ThemeContext.Provider value={{ theme, resolved, setTheme }}>{children}</ThemeContext.Provider>;
+  const setTheme = useCallback(
+    (t: ThemeChoice) => {
+      if (t === 'light') {
+        setVisualTheme('gemini');
+        return;
+      }
+      // 'system' 跟随系统深浅色：之前直接落到暗色，浅色系统上选“跟随系统”仍是黑的
+      if (t === 'system') {
+        const prefersDark =
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-color-scheme: dark)').matches;
+        if (!prefersDark) {
+          setVisualTheme('gemini');
+          return;
+        }
+      }
+      let darkTarget: VisualTheme = 'optical';
+      try {
+        const lastDark = localStorage.getItem(LAST_DARK_KEY);
+        if (lastDark === 'optical' || lastDark === 'liquid' || lastDark === 'precision') {
+          darkTarget = lastDark;
+        }
+      } catch {
+        /* ignore */
+      }
+      setVisualTheme(darkTarget);
+    },
+    [setVisualTheme]
+  );
+
+  return (
+    <ThemeContext.Provider
+      value={{
+        theme: resolved,
+        resolved,
+        visualTheme,
+        setTheme,
+        setVisualTheme,
+      }}
+    >
+      {children}
+    </ThemeContext.Provider>
+  );
 }
 
-/** 亮暗切换按钮：暗色 / 浅色 两态直切（App 场景不需要"跟随系统"，见首页改版意见） */
+/** 亮暗快捷切换按钮：在「星晖白昼」与最近使用的暗色主题间切换 */
 export function ThemeToggle() {
   const { resolved, setTheme } = useTheme();
   const isDark = resolved === 'dark';
   const next: ThemeChoice = isDark ? 'light' : 'dark';
   const label = isDark ? '深色' : '浅色';
-  const nextLabel = isDark ? '浅色' : '深色';
+  const nextLabel = isDark ? '星晖白昼' : '深色影院';
 
   return (
     <button

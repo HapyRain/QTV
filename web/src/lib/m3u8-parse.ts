@@ -15,6 +15,13 @@ export interface ParsedSegment {
   url: string;
   /** EXTINF 时长（秒）；缺失时为 0 */
   duration: number;
+  /**
+   * 该分片生效的 AES 密钥（按分片记录）。
+   * 同一份清单里可能出现「加密正片 + METHOD=NONE 的明文片尾/广告」或多把密钥，
+   * 用播放列表级的单一 aesConf 会互相覆盖（明文段被误解密、加密段密钥被清空），
+   * 所以逐段记下当时的密钥；无 key 表示该段是明文。
+   */
+  key?: AesConf;
 }
 
 export interface ParsedVariant {
@@ -100,6 +107,8 @@ function parseAesConf(line: string): AesConf | undefined {
 export interface ParseOptions {
   /** 剔除广告段（URL 特征的中插段 + 片头无特征插入段）；缺省 true */
   stripLeadAd?: boolean;
+  /** 取消信号：预取器切集/停止时能中止清单拉取，不再挂着一个无人接收的请求 */
+  signal?: AbortSignal;
 }
 
 /** 解析播放列表：master 递归选档，media 输出分片清单。fetch 失败 / 超限直接抛错由调用方降级 */
@@ -114,7 +123,7 @@ export async function parseM3u8Playlist(
   // 否则 new URL(相对分片, 相对基址) 抛错，segments[].url 就停留在相对形式，
   // 与 hls.js 按绝对清单地址解析出的同一个分片不再是同一个缓存 key
   const base = makeAbsolute(url, documentBaseURI());
-  const res = await fetch(base, { headers: { Accept: '*/*' } });
+  const res = await fetch(base, { headers: { Accept: '*/*' }, signal: opts?.signal });
   if (!res.ok) throw new Error(`m3u8 拉取失败：HTTP ${res.status}`);
   // 剔除片头广告段要在统计时长/分片之前做，下载产物才不会带上广告
   const text = opts?.stripLeadAd === false ? await res.text() : stripAdGroups(await res.text());
@@ -154,15 +163,28 @@ export async function parseM3u8Playlist(
   // —— media：分片 / 时长 / AES / BYTERANGE ——
   const segments: ParsedSegment[] = [];
   let aesConf: AesConf | undefined;
+  // 当前生效的密钥（随 #EXT-X-KEY 变化），逐段挂到 segment.key 上
+  let currentKey: AesConf | undefined;
   let byterange = false;
   let pendingDuration = 0;
   const mediaSequence = parseInt(text.match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)/m)?.[1] || '0', 10) || 0;
   for (const raw of text.split('\n')) {
     const line = raw.trim();
     if (line.startsWith('#EXT-X-KEY')) {
-      // 取最后一次出现的 KEY（逐段换 key 的源不在支持范围）
+      const method = line.match(/METHOD=([^,]+)/)?.[1];
+      if (method === 'NONE') {
+        // 显式明文：只影响后续分片。保留 aesConf（最后一把有效密钥）供兼容使用，
+        // 但当前段的 key 清空，避免把明文片尾当成密文解密。
+        currentKey = undefined;
+        continue;
+      }
       const conf = parseAesConf(line);
-      if (conf) aesConf = { ...conf, uri: makeAbsolute(conf.uri, base) };
+      if (conf) {
+        currentKey = { ...conf, uri: makeAbsolute(conf.uri, base) };
+        aesConf = currentKey;
+      }
+      // 解析不出的 KEY（如 FairPlay KEYFORMAT 无 URI）直接忽略，
+      // 绝不能因此把之前累积的密钥清空（会让整段加密正片解密失败）。
       continue;
     }
     if (line.startsWith('#EXT-X-BYTERANGE')) {
@@ -174,7 +196,7 @@ export async function parseM3u8Playlist(
       continue;
     }
     if (!line || line.startsWith('#')) continue;
-    segments.push({ url: makeAbsolute(line, base), duration: pendingDuration });
+    segments.push({ url: makeAbsolute(line, base), duration: pendingDuration, ...(currentKey ? { key: currentKey } : {}) });
     pendingDuration = 0;
   }
   if (!segments.length) throw new Error('m3u8 未解析到分片');

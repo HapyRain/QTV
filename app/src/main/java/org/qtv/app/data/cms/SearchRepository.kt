@@ -13,10 +13,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object SearchRepository {
 
-    /** 单源总死线（对齐 SEARCH_SOURCE_TIMEOUT_MS=10s） */
-    const val SOURCE_TIMEOUT_MS = 10_000L
-    /** 每源最多页数（对齐 SEARCH_MAX_PAGES=5） */
-    const val MAX_PAGES = 5
+    /** 单源总死线：移动端搜索 6s 硬封顶（OkHttp callTimeout 真正打断死源，不再傻等 18s+） */
+    const val SOURCE_TIMEOUT_MS = 6_000L
+    /** 每源最多拉取页数（移动端单页通常已含 20~30 条，最多补到第 3 页避免分页拖慢首屏） */
+    const val MAX_PAGES = 3
 
     data class FinalResult(
         val list: List<SearchItem>,
@@ -48,26 +48,46 @@ object SearchRepository {
         source: SourceConfig,
         wd: String,
         filterAdult: Boolean,
-    ): SourceOutcome = withTimeoutOrNull(SOURCE_TIMEOUT_MS) {
+    ): SourceOutcome {
         val t0 = System.currentTimeMillis()
-        val first = withContext(Dispatchers.IO) { CmsApi.search(source, wd, 1) }
-            ?: return@withTimeoutOrNull SourceOutcome(source, false, emptyList(), error = "请求失败或格式错误")
+        val firstBudget = minOf(5_000L, SOURCE_TIMEOUT_MS)
+        val first = withContext(Dispatchers.IO) { CmsApi.search(source, wd, 1, firstBudget) }
+        if (first == null) {
+            val ms = System.currentTimeMillis() - t0
+            val timedOut = ms >= firstBudget - 400L
+            return SourceOutcome(
+                source,
+                false,
+                emptyList(),
+                timedOut = timedOut,
+                error = if (timedOut) "超时" else "请求失败或格式错误",
+                ms = ms,
+            )
+        }
         val (page1, pageCount) = first
-        val restPages: List<SearchItem> = if (pageCount > 1) {
+        val remaining = SOURCE_TIMEOUT_MS - (System.currentTimeMillis() - t0)
+        // 分页仅在剩余预算充裕时补充，且超时时保留已拿到的第 1 页，不把首屏结果一并丢掉
+        val restPages: List<SearchItem> = if (pageCount > 1 && remaining >= 1_500L) {
             val pages = (2..minOf(pageCount, MAX_PAGES)).toList()
-            coroutineScope {
-                pages.map { p -> async { withContext(Dispatchers.IO) { CmsApi.search(source, wd, p)?.first ?: emptyList<SearchItem>() } } }
-                    .awaitAll()
-                    .flatten()
-            }
+            withTimeoutOrNull(remaining) {
+                coroutineScope {
+                    pages.map { p ->
+                        async {
+                            withContext(Dispatchers.IO) {
+                                CmsApi.search(source, wd, p, remaining)?.first ?: emptyList()
+                            }
+                        }
+                    }.awaitAll().flatten()
+                }
+            } ?: emptyList()
         } else {
             emptyList()
         }
         val raw = (page1 + restPages).distinctBy { it.vodId }
         val filtered = (if (filterAdult) CmsParser.filterAdultResults(raw) else raw)
             .let { CmsParser.filterRelevantResults(it, wd) }
-        SourceOutcome(source, true, filtered, ms = System.currentTimeMillis() - t0)
-    } ?: SourceOutcome(source, false, emptyList(), timedOut = true, error = "超时")
+        return SourceOutcome(source, true, filtered, ms = System.currentTimeMillis() - t0)
+    }
 
     /** 与 aggregateOutcomes 同构：去重 → 排序（精确命中 0/1 → 名称 → 源名） */
     fun aggregate(outcomes: List<SourceOutcome>, wd: String, filterAdult: Boolean): FinalResult {

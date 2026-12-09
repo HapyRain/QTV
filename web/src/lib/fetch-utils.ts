@@ -15,6 +15,8 @@ export interface FetchOptions extends RequestInit {
    * 校验复用 checkLiveUrlAllowed，与直播流代理使用同一把尺子。
    */
   allowPrivate?: boolean;
+  /** 每一跳都必须满足的主机白名单（未登录图片代理用） */
+  allowedHost?: (host: string) => boolean;
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -39,6 +41,42 @@ export interface SafeRedirectOptions {
    * 超时触发即整链失败（内部 controller 已 abort，对齐直播路由原行为）。
    */
   headerTimeoutMs?: number;
+  /** 每一跳（含首跳）都必须满足的主机白名单；未登录图片代理用它锁死跳转逃逸 */
+  allowedHost?: (host: string) => boolean;
+}
+
+/** 带上限读取响应体：超过上限立即取消流，避免把 GB 级响应读进内存 */
+export async function readBodyBytesCapped(res: Response, maxBytes: number): Promise<Uint8Array> {
+  if (!res.body) return new Uint8Array();
+  const reader = res.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch { /* ignore */ }
+        throw new Error('上游响应体超过大小上限');
+      }
+      parts.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch { /* ignore */ }
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.byteLength;
+  }
+  return out;
+}
+
+export async function readBodyTextCapped(res: Response, maxBytes: number): Promise<string> {
+  return new TextDecoder().decode(await readBodyBytesCapped(res, maxBytes));
 }
 
 /** 归一化连接层 SSRF 拦截错误为用户友好提示 */
@@ -68,37 +106,49 @@ export async function fetchWithSafeRedirects(
   init: Omit<RequestInit, 'redirect'> = {},
   options: SafeRedirectOptions = {}
 ): Promise<FetchResult> {
-  const { allowPrivate = false, headerTimeoutMs } = options;
+  const { allowPrivate = false, headerTimeoutMs, allowedHost } = options;
   return runWithSSRFProtection({ allowPrivate }, async () => {
     let current = url;
     // headerTimeout 超时即 abort 内部 controller；外部 signal（调用方死线/客户端断开）链入同一 controller
     const controller = new AbortController();
+    const onAbort = () => controller.abort(init.signal?.reason);
     if (init.signal) {
       if (init.signal.aborted) controller.abort(init.signal.reason);
-      else init.signal.addEventListener('abort', () => controller.abort(init.signal?.reason), { once: true });
+      else init.signal.addEventListener('abort', onAbort, { once: true });
     }
-    for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-      const verdict = allowPrivate
-        ? await checkLiveUrlAllowed(current)
-        : await checkUpstreamAllowed(current);
-      if (!verdict.ok) {
-        throw new Error(`跳转目标被拒绝: ${verdict.reason}`);
+    try {
+      for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+        if (allowedHost) {
+          let host = '';
+          try { host = new URL(current).hostname; } catch { /* 非法 URL 交给下面的校验 */ }
+          if (!allowedHost(host)) throw new Error('跳转目标不在允许范围内');
+        }
+        const verdict = allowPrivate
+          ? await checkLiveUrlAllowed(current)
+          : await checkUpstreamAllowed(current);
+        if (!verdict.ok) {
+          throw new Error(`跳转目标被拒绝: ${verdict.reason}`);
+        }
+        const timer = headerTimeoutMs ? setTimeout(() => controller.abort(), headerTimeoutMs) : null;
+        let res: Response;
+        try {
+          res = await fetch(current, { ...init, signal: controller.signal, redirect: 'manual' });
+        } catch (err: unknown) {
+          normalizeSSRFError(err);
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+        if (!REDIRECT_STATUSES.has(res.status)) return { res, finalUrl: current };
+        const location = res.headers.get('location');
+        if (!location) return { res, finalUrl: current };
+        // 丢弃 3xx 的响应体，否则 socket 无法归还连接池（长连接代理会累积泄漏）
+        try { await res.body?.cancel(); } catch { /* ignore */ }
+        current = new URL(location, current).href;
       }
-      const timer = headerTimeoutMs ? setTimeout(() => controller.abort(), headerTimeoutMs) : null;
-      let res: Response;
-      try {
-        res = await fetch(current, { ...init, signal: controller.signal, redirect: 'manual' });
-      } catch (err: unknown) {
-        normalizeSSRFError(err);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
-      if (!REDIRECT_STATUSES.has(res.status)) return { res, finalUrl: current };
-      const location = res.headers.get('location');
-      if (!location) return { res, finalUrl: current };
-      current = new URL(location, current).href;
+      throw new Error('重定向次数过多');
+    } finally {
+      init.signal?.removeEventListener('abort', onAbort);
     }
-    throw new Error('重定向次数过多');
   });
 }
 
@@ -108,7 +158,7 @@ export async function fetchUpstream(url: string, options: FetchOptions = {}): Pr
 
 /** 同 fetchUpstream，额外返回重定向后的最终 URL */
 export async function fetchUpstreamWithMeta(url: string, options: FetchOptions = {}): Promise<FetchResult> {
-  const { timeoutMs = 8000, retries = 0, safeRedirects = true, allowPrivate = false, ...init } = options;
+  const { timeoutMs = 8000, retries = 0, safeRedirects = true, allowPrivate = false, allowedHost, ...init } = options;
   // 外部 signal（调用方的总死线中断）与单次超时合并：任一触发即中断请求
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = init.signal
@@ -132,7 +182,7 @@ export async function fetchUpstreamWithMeta(url: string, options: FetchOptions =
         }
       }
       // 手动逐跳跟随，每一跳重新过 SSRF 校验
-      return await fetchWithSafeRedirects(url, { ...init, signal }, { allowPrivate });
+      return await fetchWithSafeRedirects(url, { ...init, signal }, { allowPrivate, allowedHost });
     } catch (err) {
       lastError = err;
     }
@@ -162,12 +212,16 @@ export function getCache<T>(key: string): T | undefined {
 
 export function setCache(key: string, value: unknown, ttlMs: number): void {
   if (cache.size > 500) {
-    // 简单防膨胀：超限时清掉最早过期的条目
+    // 只淘汰最旧的，绝不整体 clear：一次批量搜索不应把豆瓣/详情缓存全部打空
     const now = Date.now();
     for (const [k, v] of cache) {
       if (now > v.expiresAt) cache.delete(k);
     }
-    if (cache.size > 500) cache.clear();
+    let overflow = cache.size - 500;
+    for (const k of cache.keys()) {
+      if (overflow-- <= 0) break;
+      cache.delete(k);
+    }
   }
   cache.set(key, { value, expiresAt: Date.now() + ttlMs });
 }

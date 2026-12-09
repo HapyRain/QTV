@@ -10,6 +10,11 @@ const { contextBridge, ipcRenderer } = require('electron');
 const desktopBridge = {
   isDesktop: true,
   platform: 'windows',
+  /**
+   * 通知主进程「启动帧已渲染完毕，可以显示窗口了」。
+   * 主进程在收到前保持隐藏，避免真透明窗下先闪一块页面默认底色。
+   */
+  notifyBootFrame: () => ipcRenderer.send('qtv:boot-frame'),
   minimize: () => ipcRenderer.invoke('window:minimize'),
   maximize: () => ipcRenderer.invoke('window:maximize'),
   close: () => ipcRenderer.invoke('window:close'),

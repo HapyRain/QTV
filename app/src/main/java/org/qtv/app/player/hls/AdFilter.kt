@@ -19,9 +19,26 @@ object AdFilter {
 
     /** 广告分片 URL 特征（adjump/advert/ads 路径），比时长/位置可靠得多 */
     private val AD_URL_PATTERN = Regex("adjump|advert|/ads?/", RegexOption.IGNORE_CASE)
+    private val AES_128_PATTERN = Regex("METHOD=AES-128", RegexOption.IGNORE_CASE)
+    private val EXPLICIT_IV_PATTERN = Regex("IV=0x[0-9a-fA-F]+", RegexOption.IGNORE_CASE)
+
+    /**
+     * 是否存在「AES-128 但没有显式 IV」的密钥行（与 src/lib/m3u8.ts 对齐）：
+     * 隐式 IV 按 EXT-X-MEDIA-SEQUENCE + 分片序号推导，剔除广告分片会让后续序号错位导致解密损坏。
+     */
+    private fun hasImplicitIvAes(m3u8: String): Boolean {
+        for (line in m3u8.split("\n")) {
+            val t = line.trim()
+            if (!t.startsWith("#EXT-X-KEY")) continue
+            if (!AES_128_PATTERN.containsMatchIn(t)) continue
+            if (!EXPLICIT_IV_PATTERN.containsMatchIn(t)) return true
+        }
+        return false
+    }
 
     fun stripAdGroups(m3u8: String): String {
         if (m3u8.isEmpty()) return ""
+        if (hasImplicitIvAes(m3u8)) return m3u8
         return stripLeadingDisc(stripLeadAdGroup(stripInterstitialAdGroups(stripMarkedAdGroups(m3u8))))
     }
 

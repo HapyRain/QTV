@@ -133,8 +133,11 @@ async function fetchText(url: string, signal: AbortSignal, stage = ''): Promise<
 }
 
 /** 只读前 256KB：够算速率，又不至于为了测速把整集拉下来 */
-async function sampleSegment(url: string, signal: AbortSignal): Promise<{ bytes: number; ms: number }> {
-  const res = await fetch(proxyUrl(url), { signal });
+async function sampleSegment(url: string, signal: AbortSignal, useRange = false): Promise<{ bytes: number; ms: number }> {
+  const res = await fetch(proxyUrl(url), {
+    signal,
+    headers: useRange ? { Range: `bytes=0-${SAMPLE_BYTES - 1}` } : undefined,
+  });
   if (!res.ok) throw new Error(`segment HTTP ${res.status}`);
   // 从拿到响应头之后开始计时：建连 + 代理 TTFB 不属于「下载速度」，
   // 256KB 的小样本里首包延迟占比很高，算进去会系统性低估带宽
@@ -176,6 +179,15 @@ export async function probePlaybackSpeed(
 
   let result: PlaybackSpeedResult;
   try {
+    // 直链 MP4 / MKV / 非 m3u8 流直接走 Range 采样测速，避免误判为 unknown
+    if (/\.(mp4|m4v|webm|mov)(\?|$)/i.test(m3u8Url)) {
+      const { bytes, ms } = await sampleSegment(m3u8Url, controller.signal, true);
+      if (bytes <= 0) throw new Error('直链无数据');
+      const kbps = Math.round((bytes * 8) / ms);
+      result = { verdict: verdictOf(kbps, 3_500), kbps, ms: Math.round(ms), requiredKbps: 3_500 };
+      cache.set(key, { at: Date.now(), result });
+      return result;
+    }
     const master = await fetchText(m3u8Url, controller.signal, 'master');
     const variants = parseMasterPlaylist(master, m3u8Url).sort(
       (a, b) => (b.bandwidth ?? 0) - (a.bandwidth ?? 0)

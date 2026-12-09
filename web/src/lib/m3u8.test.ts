@@ -268,6 +268,48 @@ describe('stripAdGroups · 长片间超短中插（phimgood 结构）', () => {
   });
 });
 
+describe('stripAdGroups · AES-128 隐式 IV 保护', () => {
+  it('KEY 无 IV 时原样返回：剔除分片会让隐式 IV 错位、解密损坏', () => {
+    const lines = [
+      '#EXTM3U',
+      '#EXT-X-MEDIA-SEQUENCE:0',
+      '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"',
+      '#EXT-X-DISCONTINUITY',
+      '#EXTINF:4,',
+      'ad0.ts',
+      '#EXTINF:4,',
+      'ad1.ts',
+      '#EXT-X-DISCONTINUITY',
+      '#EXTINF:4,',
+      'movie0.ts',
+      '#EXTINF:4,',
+      'movie1.ts',
+      '#EXT-X-ENDLIST',
+    ].join('\n');
+    // 这是一个会被片头启发式命中的结构，但隐式 IV 下必须放弃剔除
+    expect(stripAdGroups(lines)).toBe(lines);
+  });
+
+  it('KEY 带显式 IV 时仍正常剔除广告', () => {
+    const lines = [
+      '#EXTM3U',
+      '#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001',
+      '#EXT-X-DISCONTINUITY',
+      '#EXTINF:4,',
+      'ad0.ts',
+      '#EXT-X-DISCONTINUITY',
+      '#EXTINF:4,',
+      'movie0.ts',
+      '#EXTINF:4,',
+      'movie1.ts',
+      '#EXT-X-ENDLIST',
+    ].join('\n');
+    const out = stripAdGroups(lines);
+    expect(out).not.toContain('ad0.ts');
+    expect(out).toContain('movie0.ts');
+  });
+});
+
 describe('parseM3u8Playlist · 片头广告剔除', () => {
   it('默认剔除广告段：分片与 totalDuration 均不含广告', async () => {
     const lines = ['#EXTM3U', '#EXT-X-DISCONTINUITY'];
@@ -289,5 +331,45 @@ describe('parseM3u8Playlist · 片头广告剔除', () => {
 
     const parsed = await parseM3u8Playlist('https://cdn.example.com/a.m3u8', 0, undefined, { stripLeadAd: false });
     expect(parsed.segments).toHaveLength(2);
+  });
+
+  it('METHOD=NONE 只影响后续分片：前段仍带密钥，后段按明文处理', async () => {
+    const lines = [
+      '#EXTM3U',
+      '#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x00000000000000000000000000000001',
+      '#EXTINF:4,',
+      'a.ts',
+      '#EXT-X-KEY:METHOD=NONE',
+      '#EXTINF:4,',
+      'b.ts',
+      '#EXT-X-ENDLIST',
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(lines.join('\n'), { status: 200 })));
+
+    const parsed = await parseM3u8Playlist('https://cdn.example.com/a.m3u8');
+    // 密钥按分片记录：前段加密、后段明文，互不干扰
+    expect(parsed.segments[0].key?.uri).toBe('https://cdn.example.com/key.bin');
+    expect(parsed.segments[1].key).toBeUndefined();
+    // 播放列表级 aesConf 保留最后一把有效密钥（供老逻辑/预检使用）
+    expect(parsed.aesConf?.uri).toBe('https://cdn.example.com/key.bin');
+  });
+
+  it('无法解析的 KEY（如无 URI 的 KEYFORMAT）不会清空已累积的密钥', async () => {
+    const lines = [
+      '#EXTM3U',
+      '#EXT-X-KEY:METHOD=AES-128,URI="key.bin"',
+      '#EXTINF:4,',
+      'a.ts',
+      '#EXT-X-KEY:METHOD=SAMPLE-AES,KEYFORMAT="com.apple.streamingkeydelivery"',
+      '#EXTINF:4,',
+      'b.ts',
+      '#EXT-X-ENDLIST',
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(lines.join('\n'), { status: 200 })));
+
+    const parsed = await parseM3u8Playlist('https://cdn.example.com/a.m3u8');
+    // 两个分片都应保留第一把可用密钥，不能被无 URI 的 KEY 行擦掉
+    expect(parsed.segments[0].key?.uri).toBe('https://cdn.example.com/key.bin');
+    expect(parsed.segments[1].key?.uri).toBe('https://cdn.example.com/key.bin');
   });
 });

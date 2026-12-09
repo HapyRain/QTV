@@ -7,7 +7,6 @@ import {
   SEGMENT_LABELS,
   validateSegment,
   type SkipSegment,
-  type SkipSegmentType,
 } from '@/lib/skip-marks';
 import { cn, formatTime } from '@/lib/utils';
 import { useToast } from './toast';
